@@ -10,6 +10,7 @@ Data syncs between devices through Supabase, behind your own email and password.
 - **Pots**: savings accounts (bunq, PTSB savings, N26, Credit Union, Kai x2), Monzo 2027 goals (Holiday €1,200, Christmas €600, Car €600, Birthdays €300) with "save per month", and the 52-week €2 challenge from 1 Jan 2027. Type each pot's current balance once under Edit; the app keeps the running total from there.
 - **Treats**: weekly Spending allowance, coffee / takeaways / eating out / snacks this month vs last, small spends under €15.
 - **Add**: type it, upload a bank CSV, or snap a receipt (read on the phone, free, with Tesseract).
+- **Charts** (chart button, top-right, or Home › Charts): spending by category, budget vs actual, monthly spending over 6 or 12 months, and pot balances over time.
 - **History** and **Settings** (top-right buttons): change categories, limits, allowance, backup and restore.
 
 ## Files
@@ -18,6 +19,7 @@ Data syncs between devices through Supabase, behind your own email and password.
 - `config.js`: Supabase project URL and publishable key
 - `sw.js`, `manifest.webmanifest`, `icons/`: Home Screen app and offline support
 - `vendor/supabase.js`: Supabase client (MIT)
+- `vendor/chart.umd.min.js`: Chart.js 4.6.3 (MIT), bundled so charts work offline
 - `supabase/migrations/`: the database table and its privacy rules
 
 ## Set up
