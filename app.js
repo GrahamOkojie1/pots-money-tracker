@@ -34,6 +34,7 @@ const ICON = {
   pots: '<path d="M5 8h14l-1.5 11a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zM8 8V6a4 4 0 0 1 8 0v2"/>',
   treats: '<path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h2a2 2 0 0 1 0 4h-2M8 3v3M11 3v3"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
 };
@@ -298,16 +299,18 @@ let tab = 'home', ym = ymOf(today()), addMode = 'type', draft = null, csv = null
 function render() {
   const app = $('app');
   if (SYNC && !user) { app.innerHTML = loginView(); return; }
-  const views = { home: homeView, pay: payView, pots: potsView, treats: treatsView, add: addView, list: listView, settings: settingsView };
+  destroyCharts();
+  const views = { home: homeView, pay: payView, pots: potsView, treats: treatsView, add: addView, list: listView, settings: settingsView, charts: chartsView };
   app.innerHTML = `<main>${views[tab]()}</main>
   <nav class="tabs" aria-label="Sections">${[['home', 'Home'], ['pay', 'Payslip'], ['pots', 'Pots'], ['treats', 'Treats'], ['add', 'Add']].map(([k, n]) => `<button data-a="tab" data-id="${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${svg(k)}${n}</button>`).join('')}</nav>`;
+  if (tab === 'charts') drawCharts();
 }
 // Re-render without stealing focus from a field the user is typing in.
 function softRender() { const a = document.activeElement; if (a && a.matches('input,select,textarea') && a.closest('main')) return; render(); }
 
 function header(title, sub) {
   return `<header class="top"><div><div class="sub">${esc(sub || new Date().toLocaleDateString('en-IE', { weekday: 'short', day: 'numeric', month: 'short' }))}</div><h1>${esc(title)}</h1></div>
-  <div class="row">${syncBadge()}<button class="iconbtn" data-a="tab" data-id="list" aria-label="History">${svg('list')}</button><button class="iconbtn" data-a="tab" data-id="settings" aria-label="Settings">${svg('gear')}</button></div></header>`;
+  <div class="row">${syncBadge()}<button class="iconbtn" data-a="tab" data-id="charts" aria-label="Charts">${svg('chart')}</button><button class="iconbtn" data-a="tab" data-id="list" aria-label="History">${svg('list')}</button><button class="iconbtn" data-a="tab" data-id="settings" aria-label="Settings">${svg('gear')}</button></div></header>`;
 }
 function monthSwitch() {
   return `<div class="row" style="margin-bottom:12px"><button class="link" data-a="month" data-id="-1" aria-label="Previous month">‹ Prev</button><b>${esc(monthName(ym))}</b><button class="link" data-a="month" data-id="1" aria-label="Next month">Next ›</button></div>`;
@@ -358,7 +361,7 @@ function homeView() {
     <div class="mute">${treatPrev ? (treatNow > treatPrev ? fmt(treatNow - treatPrev) + ' more than' : fmt(treatPrev - treatNow) + ' less than') + ' last month so far' : 'Coffee, takeaways, eating out and snacks'}</div>
   </section>
   <section class="card span">
-    <div class="row"><h2>Latest spending</h2><button class="link" data-a="tab" data-id="list">History</button></div>
+    <div class="row"><h2>Latest spending</h2><span class="row"><button class="link" data-a="tab" data-id="charts">Charts</button><button class="link" data-a="tab" data-id="list">History</button></span></div>
     <div class="list">${txs().slice(0, 6).map(t => txRow(t)).join('') || '<div class="empty">Nothing added yet. Tap Add to log spending, upload a bank CSV or snap a receipt.</div>'}</div>
   </section>
   </div>`;
@@ -697,13 +700,140 @@ async function readReceipt(file) {
   }
 }
 
+/* ---------- Charts ---------- */
+// Chart.js is bundled in vendor/ and loaded the first time Charts opens, so it works offline.
+let chartRange = 6, potsMode = 'savings', chartsFresh = true;
+const charts = [];
+const destroyCharts = () => { while (charts.length) charts.pop().destroy(); };
+const monthsTo = (end, n) => Array.from({ length: n }, (_, i) => addMonths(end, i - n + 1));
+const monthEnd = m => { const [y, mo] = m.split('-').map(Number); return isoOf(new Date(y, mo, 0)); };
+const monthShort = m => { const [y, mo] = m.split('-').map(Number); return new Date(y, mo - 1, 1).toLocaleDateString('en-IE', { month: 'short' }) + (mo === 1 ? ' ' + String(y).slice(2) : ''); };
+const paidInFor = m => { const p = live('payslip').find(p => p.month === m); return (p ? p.net : 0) + txIn(m).filter(t => t.type === 'in').reduce((a, t) => a + t.amt, 0); };
+// Balance of a pot at the end of a month; null before its starting balance was typed.
+const potBalanceAt = (p, end) => (p.openingDate || '') > end ? null : (p.opening || 0) + moves(p.id).filter(m => m.date <= end).reduce((a, m) => a + m.amt, 0);
+const challengeAt = end => challengeInfo().weeks.filter(w => w.done && w.date <= end).reduce((a, w) => a + w.amt, 0);
+
+function chartsView() {
+  const s = S(), list = txIn(ym), by = spentBy(list), spent = sumOut(list);
+  const catRows = Object.entries(by).map(([id, v]) => ({ c: cat(id), v })).sort((a, b) => b.v - a.v);
+  const budgeted = s.cats.filter(c => c.budget > 0);
+  const months = monthsTo(ym, chartRange);
+  const seg = (items, cur, act) => `<div class="seg" role="tablist">${items.map(([k, n]) => `<button role="tab" aria-selected="${cur == k}" class="${cur == k ? 'on' : ''}" data-a="${act}" data-id="${k}">${n}</button>`).join('')}</div>`;
+  const overs = budgeted.filter(c => (by[c.id] || 0) > c.budget).length;
+  return `${header('Charts', 'Where your money goes')}
+  ${monthSwitch()}
+  <div class="grid">
+  <section class="card">
+    <h2>Spending by category</h2><div class="mute">${esc(monthName(ym))} · ${fmt(spent)} spent</div>
+    ${catRows.length ? `<div class="chartbox donut"><canvas id="ch-cat" role="img" aria-label="Spending by category for ${esc(monthName(ym))}: ${esc(catRows.slice(0, 5).map(x => x.c.name + ' ' + fmt(x.v)).join(', '))}"></canvas></div>
+    <div class="list legend">${catRows.map(x => `<div class="item row"><span class="ellip"><span class="swatch" style="background:${esc(x.c.color)}"></span>${esc(x.c.name)}</span><span class="amt">${fmt(x.v)} <span class="mute">${Math.round(pct(x.v, spent) * 100)}%</span></span></div>`).join('')}</div>`
+      : '<div class="empty">No spending logged in this month yet.</div>'}
+  </section>
+  <section class="card">
+    <h2>Budget vs actual</h2><div class="mute">${esc(monthName(ym))} · ${budgeted.length ? (overs ? overs + ' over the limit' : 'all within the limit') : ''}</div>
+    ${budgeted.length ? `<div class="chartbox" style="height:${60 + budgeted.length * 46}px"><canvas id="ch-budget" role="img" aria-label="Monthly limit against amount spent for each category"></canvas></div>
+    <div class="mute">Purple is under 80% of the limit, amber 80% or more, red over.</div>`
+      : '<div class="empty">No monthly limits set. Add them in Settings.</div>'}
+  </section>
+  <section class="card span">
+    <div class="charthead"><div><h2>Monthly spending</h2><div class="mute">${esc(monthName(months[0]))} to ${esc(monthName(ym))}</div></div>${seg([[6, '6 months'], [12, '12 months']], chartRange, 'chrange')}</div>
+    <div class="chartbox tall"><canvas id="ch-trend" role="img" aria-label="Money spent, money paid in and treats per month"></canvas></div>
+  </section>
+  <section class="card span">
+    <div class="charthead"><div><h2>Pot balances over time</h2><div class="mute">Balance at the end of each month, from the day you typed each pot's balance</div></div>${seg([['savings', 'Savings'], ['goal', 'Goals'], ['total', 'Total']], potsMode, 'potsmode')}</div>
+    <div class="chartbox tall"><canvas id="ch-pots" role="img" aria-label="Pot balances at the end of each month"></canvas></div>
+  </section>
+  </div>`;
+}
+
+function drawCharts() {
+  if (!window.Chart) { drawCharts.p = drawCharts.p || loadScript('vendor/chart.umd.min.js').catch(e => { drawCharts.p = null; throw e; }); drawCharts.p.then(() => { if (tab === 'charts') drawCharts(); }, () => toast('Could not load the charts. Try again with signal.')); return; }
+  destroyCharts();
+  const C = window.Chart, s = S();
+  C.defaults.font.family = 'Inter, -apple-system, system-ui, sans-serif';
+  C.defaults.color = '#5b5880';
+  C.defaults.borderColor = '#e6e3f5';
+  C.defaults.animation = chartsFresh ? { duration: 450 } : false;
+  chartsFresh = false;
+  const money = { callback: v => fmt0(v) };
+  const tip = { callbacks: { label: c => `${c.dataset.label || c.label}: ${fmt(c.parsed.y ?? c.parsed.x ?? c.parsed)}` }, padding: 10, cornerRadius: 10, backgroundColor: '#1b1840' };
+  const legend = { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 14 } };
+  const add = (id, cfg) => { const el = $(id); if (el) charts.push(new C(el, cfg)); };
+
+  // 1. Spending by category (doughnut)
+  const by = spentBy(txIn(ym)), rows = Object.entries(by).map(([id, v]) => ({ c: cat(id), v })).sort((a, b) => b.v - a.v);
+  const spent = rows.reduce((a, x) => a + x.v, 0);
+  add('ch-cat', {
+    type: 'doughnut',
+    data: { labels: rows.map(x => x.c.name), datasets: [{ data: rows.map(x => x.v), backgroundColor: rows.map(x => x.c.color), borderColor: '#fff', borderWidth: 2, hoverOffset: 6 }] },
+    options: { responsive: true, maintainAspectRatio: false, cutout: '64%', plugins: { legend: { display: false }, tooltip: { ...tip, callbacks: { label: c => `${c.label}: ${fmt(c.parsed)} (${Math.round(pct(c.parsed, spent) * 100)}%)` } } } },
+    plugins: [{ id: 'centre', afterDraw(ch) { const { ctx, chartArea: a } = ch; const x = (a.left + a.right) / 2, y = (a.top + a.bottom) / 2; ctx.save(); ctx.textAlign = 'center'; ctx.fillStyle = '#5b5880'; ctx.font = '500 12px Inter, system-ui'; ctx.fillText('Spent', x, y - 12); ctx.fillStyle = '#1b1840'; ctx.font = '800 20px Outfit, system-ui'; ctx.fillText(fmt0(spent), x, y + 12); ctx.restore(); } }]
+  });
+
+  // 2. Budget vs actual (horizontal bars)
+  const bud = s.cats.filter(c => c.budget > 0);
+  add('ch-budget', {
+    type: 'bar',
+    data: {
+      labels: bud.map(c => c.name),
+      datasets: [
+        { label: 'Limit', data: bud.map(c => c.budget), backgroundColor: '#ece8ff', borderColor: '#c9bffc', borderWidth: 1, borderRadius: 8, barPercentage: .9, categoryPercentage: .8 },
+        { label: 'Spent', data: bud.map(c => by[c.id] || 0), backgroundColor: bud.map(c => { const v = by[c.id] || 0; return v > c.budget ? '#c42b20' : v >= c.budget * .8 ? '#e08a00' : '#5b3df5'; }), borderRadius: 8, barPercentage: .9, categoryPercentage: .8 }
+      ]
+    },
+    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { beginAtZero: true, ticks: money }, y: { grid: { display: false } } }, plugins: { legend, tooltip: { ...tip, callbacks: { label: c => `${c.dataset.label}: ${fmt(c.parsed.x)}`, afterBody: it => { const c = bud[it[0].dataIndex], v = by[c.id] || 0; return v > c.budget ? `Over by ${fmt(v - c.budget)}` : `${fmt(c.budget - v)} left`; } } } } }
+  });
+
+  // 3. Monthly spending trend (lines)
+  const months = monthsTo(ym, chartRange), labels = months.map(monthShort);
+  const budgetTotal = bud.reduce((a, c) => a + c.budget, 0);
+  const line = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 3, pointHoverRadius: 5, pointBackgroundColor: color, borderWidth: 2.5, tension: .3, spanGaps: true, ...extra });
+  add('ch-trend', {
+    type: 'line',
+    data: {
+      labels, datasets: [
+        line('Spent', months.map(m => sumOut(txIn(m))), '#5b3df5', { fill: true, backgroundColor: 'rgba(91,61,245,.12)' }),
+        line('Paid in', months.map(paidInFor), '#0d7a4f'),
+        line('Treats', months.map(m => sumOut(txIn(m).filter(t => cat(t.cat).treat))), '#e8590c'),
+        ...(budgetTotal ? [line('Monthly limits', months.map(() => budgetTotal), '#9a93c9', { borderDash: [6, 5], pointRadius: 0, borderWidth: 1.5 })] : [])
+      ]
+    },
+    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: { beginAtZero: true, ticks: money }, x: { grid: { display: false } } }, plugins: { legend, tooltip: tip } }
+  });
+
+  // 4. Pot balances over time (lines)
+  const tot = savingsTotals(), ends = months.map(monthEnd);
+  let sets;
+  if (potsMode === 'total') {
+    const sum = list => ends.map(e => { const v = list.map(p => potBalanceAt(p, e)).filter(v => v !== null); return v.length ? v.reduce((a, b) => a + b, 0) : null; });
+    const sav = sum(tot.sav), goal = sum(tot.goals), ch = ends.map(challengeAt);
+    sets = [
+      line('Saved in total', ends.map((e, i) => sav[i] === null && goal[i] === null && !ch[i] ? null : (sav[i] || 0) + (goal[i] || 0) + ch[i]), '#1f9d55', { fill: true, backgroundColor: 'rgba(31,157,85,.12)' }),
+      line('Savings pots', sav, '#5b3df5'),
+      line('2027 goals', goal, '#0c7cbf'),
+      line('52-week challenge', ch, '#e08a00')
+    ];
+  } else {
+    const list = potsMode === 'goal' ? tot.goals : tot.sav;
+    sets = list.map(p => line(p.name, ends.map(e => potBalanceAt(p, e)), p.color));
+    if (potsMode === 'goal') for (const p of list) if (p.target) sets.push(line(p.name + ' target', ends.map(() => p.target), p.color, { borderDash: [4, 4], borderWidth: 1, pointRadius: 0, pointHoverRadius: 0 }));
+  }
+  add('ch-pots', {
+    type: 'line',
+    data: { labels, datasets: sets },
+    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: { beginAtZero: true, ticks: money }, x: { grid: { display: false } } }, plugins: { legend: { ...legend, labels: { ...legend.labels, filter: i => !/ target$/.test(i.text) } }, tooltip: { ...tip, filter: i => i.parsed.y !== null } } }
+  });
+}
+
 /* ---------- actions ---------- */
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
 
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, id = b.dataset.id;
-  if (a === 'tab') { tab = id; editing = null; if (id === 'list') ym = ymOf(today()); render(); window.scrollTo(0, 0); }
+  if (a === 'tab') { tab = id; editing = null; if (id === 'list' || id === 'charts') { ym = ymOf(today()); chartsFresh = true; } render(); window.scrollTo(0, 0); }
+  else if (a === 'chrange') { chartRange = +id; render(); }
+  else if (a === 'potsmode') { potsMode = id; render(); }
   else if (a === 'month') { ym = addMonths(ym, +id); render(); }
   else if (a === 'share') { sorterShare = +id; render(); }
   else if (a === 'addmode') { addMode = id; render(); }

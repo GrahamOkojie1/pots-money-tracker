@@ -109,3 +109,14 @@ input[type=date],input[type=month]{min-width:0;-webkit-appearance:none;appearanc
 header.top .row{flex:none;gap:6px}
 header.top>div:first-child{min-width:0}
 #syncdot{white-space:nowrap}
+
+/* Charts */
+.chartbox{position:relative;height:240px;margin-top:10px}
+.chartbox.tall{height:300px}
+.chartbox.donut{height:230px;max-width:300px;margin:10px auto 6px}
+.legend{margin-top:4px}
+.legend .item{padding:7px 0}
+@media (min-width:900px){.chartbox.tall{height:340px}}
+.charthead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:10px}
+.charthead>div:first-child{flex:1 1 220px;min-width:0}
+.charthead .seg{flex:0 1 300px;margin:0}
