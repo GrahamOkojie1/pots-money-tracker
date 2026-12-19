@@ -34,6 +34,7 @@ const ICON = {
   pots: '<path d="M5 8h14l-1.5 11a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2zM8 8V6a4 4 0 0 1 8 0v2"/>',
   treats: '<path d="M5 9h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5zM16 10h2a2 2 0 0 1 0 4h-2M8 3v3M11 3v3"/>',
   add: '<path d="M12 5v14M5 12h14"/>',
+  subs: '<path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
@@ -300,9 +301,9 @@ function render() {
   const app = $('app');
   if (SYNC && !user) { app.innerHTML = loginView(); return; }
   destroyCharts();
-  const views = { home: homeView, pay: payView, pots: potsView, treats: treatsView, add: addView, list: listView, settings: settingsView, charts: chartsView };
+  const views = { home: homeView, pay: payView, pots: potsView, treats: treatsView, subs: subsView, add: addView, list: listView, settings: settingsView, charts: chartsView };
   app.innerHTML = `<main>${views[tab]()}</main>
-  <nav class="tabs" aria-label="Sections">${[['home', 'Home'], ['pay', 'Payslip'], ['pots', 'Pots'], ['treats', 'Treats'], ['add', 'Add']].map(([k, n]) => `<button data-a="tab" data-id="${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${svg(k)}${n}</button>`).join('')}</nav>`;
+  <nav class="tabs" aria-label="Sections">${[['home', 'Home'], ['pay', 'Payslip'], ['pots', 'Pots'], ['treats', 'Treats'], ['subs', 'Subs'], ['add', 'Add']].map(([k, n]) => `<button data-a="tab" data-id="${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${svg(k)}${n}</button>`).join('')}</nav>`;
   if (tab === 'charts') drawCharts();
 }
 // Re-render without stealing focus from a field the user is typing in.
@@ -328,7 +329,7 @@ function homeView() {
   const [y, m] = cm.split('-').map(Number), daysLeft = new Date(y, m, 0).getDate() - new Date().getDate() + 1;
   const tot = savingsTotals();
   const alerts = budgeted.map(c => ({ c, v: by[c.id] || 0 })).filter(x => x.v >= x.c.budget * .8).sort((a, b) => pct(b.v, b.c.budget) - pct(a.v, a.c.budget));
-  const ch = tot.ch, due = ch.weeks.filter(w => w.due && !w.done);
+  const ch = tot.ch, due = ch.weeks.filter(w => w.due && !w.done), subsSoon = subsDueSoon();
   const lastPay = live('payslip').sort((a, b) => b.month.localeCompare(a.month))[0];
   const treatNow = sumOut(list.filter(t => cat(t.cat).treat)), treatPrev = sumOut(txIn(addMonths(cm, -1)).filter(t => cat(t.cat).treat));
   const goalTiles = tot.goals.length ? [{ name: 'Monzo 2027 goals', val: tot.goalTotal, color: '#0c7cbf', tint: '#e0f2fe' }] : [];
@@ -350,10 +351,11 @@ function homeView() {
   <section class="card">
     <h2>Alerts</h2>
     ${alerts.map(({ c, v }) => `<div class="alert ${v > c.budget ? 'bad' : 'warn'}"><span class="dot"></span><div><b>${esc(c.name)}: ${v > c.budget ? 'over by ' + fmt(v - c.budget) : fmt(v) + ' of ' + fmt(c.budget)}</b><div class="mute">${Math.round(pct(v, c.budget) * 100)}% of the monthly limit used</div></div></div>`).join('')}
+    ${subsSoon.map(({ s, d, n }) => `<button class="alert ${n <= 1 ? 'warn' : 'info'} alertbtn" data-a="tab" data-id="subs">${logoFor(s.name, s.logo, s.color)}<div><b>${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div></button>`).join('')}
     ${due.length ? `<div class="alert info"><span class="dot"></span><div><b>52-week challenge: ${due.length} week${due.length > 1 ? 's' : ''} to tick</b><div class="mute">${fmt(due.reduce((a, w) => a + w.amt, 0))} to put aside</div></div></div>` : ''}
     ${!lastPay || lastPay.month < cm && new Date().getDate() >= s.payday ? `<div class="alert info"><span class="dot"></span><div><b>Log this month's payslip</b><div class="mute">So your pots get their share</div></div></div>` : ''}
     ${(() => { const lb = localStorage.getItem('pots-last-backup'); return (!lb || (Date.now() - new Date(lb + 'T12:00:00')) / 864e5 > 30) && txs().length ? `<div class="alert info"><span class="dot"></span><div><b>Time for a backup</b><div class="mute">${lb ? 'Last one ' + esc(shortDate(lb)) : 'None yet'}. Settings › Download backup, once a month</div></div></div>` : ''; })()}
-    ${!alerts.length && !due.length ? '<div class="alert good"><span class="dot"></span><div><b>All budgets on track</b><div class="mute">You will see a warning here at 80% of any limit</div></div></div>' : ''}
+    ${!alerts.length && !due.length && !subsSoon.length ? '<div class="alert good"><span class="dot"></span><div><b>All budgets on track</b><div class="mute">You will see a warning here at 80% of any limit</div></div></div>' : ''}
   </section>
   <section class="card">
     <div class="row"><h2>Treats this month</h2><button class="link" data-a="tab" data-id="treats">Details</button></div>
@@ -700,6 +702,182 @@ async function readReceipt(file) {
   }
 }
 
+/* ---------- Subscriptions ---------- */
+// Each subscription is a record of kind 'sub'. Logos are small pictures kept inside the record
+// (or a web address for a site's icon), so they sync like everything else.
+const CYCLES = { week: ['Weekly', 'a week'], month: ['Monthly', 'a month'], quarter: ['Every 3 months', 'every 3 months'], half: ['Every 6 months', 'every 6 months'], year: ['Yearly', 'a year'] };
+const PER_MONTH = { week: 52 / 12, month: 1, quarter: 1 / 3, half: 1 / 6, year: 1 / 12 };
+const REMIND_CHOICES = [0, 1, 2, 3, 5, 7, 14];
+const remindLabel = n => n === 0 ? 'On the day' : n === 1 ? '1 day before' : n + ' days before';
+// Websites used to find a logo when one isn't uploaded.
+const SUB_PRESETS = [
+  ['Netflix', 'netflix.com', 'bills'], ['Spotify', 'spotify.com', 'bills'], ['Disney+', 'disneyplus.com', 'bills'], ['Prime Video', 'primevideo.com', 'bills'],
+  ['Apple / iCloud', 'apple.com', 'bills'], ['YouTube Premium', 'youtube.com', 'bills'], ['Google One', 'one.google.com', 'bills'], ['NOW', 'nowtv.com', 'bills'],
+  ['Xbox Game Pass', 'xbox.com', 'fun'], ['PlayStation Plus', 'playstation.com', 'fun'], ['Audible', 'audible.com', 'fun'], ['ChatGPT', 'chatgpt.com', 'bills'],
+  ['Claude', 'claude.ai', 'bills'], ['Microsoft 365', 'microsoft.com', 'bills'], ['Flyefit', 'flyefit.ie', 'fun'], ['Virgin Media', 'virginmedia.ie', 'bills']
+];
+const ACCOUNT_SITES = { 'PTSB': 'ptsb.ie', 'PTSB savings': 'ptsb.ie', 'Monzo': 'monzo.com', 'N26': 'n26.com', 'bunq': 'bunq.com', 'Credit Union': 'creditunion.ie', 'Kai An Post': 'anpost.com', 'Revolut': 'revolut.com', 'AIB': 'aib.ie', 'Bank of Ireland': 'bankofireland.com' };
+const siteIcon = domain => 'https://www.google.com/s2/favicons?sz=128&domain=' + encodeURIComponent(String(domain).trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
+const cleanSite = s => String(s || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
+
+let subEditing = null, subDraftLogo = null, subFilter = 'all', subPreset = null;
+
+const subs = () => live('sub').sort((a, b) => (a.paused - b.paused) || nextDue(a).localeCompare(nextDue(b)) || a.name.localeCompare(b.name));
+const subAccounts = () => [...new Set([...ACCOUNTS.filter(a => a !== 'Nigeria'), 'Revolut', ...(S().subAccounts || []), ...live('sub').map(x => x.account).filter(Boolean)])];
+// Payment day n cycles after the first payment date, keeping the same day of the month (31st -> 30th, 28th...).
+function dueAfter(first, cycle, n) {
+  const d = new Date(first + 'T12:00:00');
+  if (cycle === 'week') { d.setDate(d.getDate() + 7 * n); return isoOf(d); }
+  const months = { month: 1, quarter: 3, half: 6, year: 12 }[cycle] * n, day = d.getDate();
+  const t = new Date(d.getFullYear(), d.getMonth() + months, 1, 12);
+  t.setDate(Math.min(day, new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate()));
+  return isoOf(t);
+}
+// Next payment on or after a date (today by default).
+function nextDue(s, from = today()) {
+  if (!s.first) return '9999-12-31';
+  let n = 0, d = s.first;
+  while (d < from && n < 5000) d = dueAfter(s.first, s.cycle, ++n);
+  return d;
+}
+function paymentsBetween(s, from, to) {
+  const out = []; if (!s.first) return out;
+  for (let n = 0, d = s.first; d <= to && n < 5000; d = dueAfter(s.first, s.cycle, ++n)) if (d >= from) out.push(d);
+  return out;
+}
+const daysUntil = iso => Math.round((new Date(iso + 'T12:00:00') - new Date(today() + 'T12:00:00')) / 864e5);
+const whenText = n => n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? (-n) + ' days ago' : 'in ' + n + ' days';
+const monthlyCost = s => Math.round(s.amt * (PER_MONTH[s.cycle] || 1));
+const subPaidId = (s, date) => 't-sub-' + s.id + '-' + date;
+// Subscriptions whose reminder window has opened (and that aren't logged as paid yet).
+function subsDueSoon() {
+  return subs().filter(s => !s.paused).map(s => ({ s, d: nextDue(s), n: daysUntil(nextDue(s)) }))
+    .filter(x => x.n <= (x.s.remind ?? 3) && !get(subPaidId(x.s, x.d)));
+}
+function logoFor(name, logo, color) {
+  const letter = esc((String(name).trim()[0] || '?').toUpperCase());
+  return `<span class="logo" style="background:${esc(color || '#5b3df5')};color:#fff"><b>${letter}</b>${logo ? `<img src="${esc(logo)}" alt="" referrerpolicy="no-referrer" onload="this.className='ok'" onerror="this.remove()">` : ''}</span>`;
+}
+const acctLogo = a => (S().acctLogos || {})[a] || (ACCOUNT_SITES[a] ? siteIcon(ACCOUNT_SITES[a]) : '');
+const acctChip = a => a ? `<span class="acct">${logoFor(a, acctLogo(a), '#495057')}${esc(a)}</span>` : '';
+
+function subsView() {
+  const all = subs(), on = all.filter(s => !s.paused);
+  const month = on.reduce((a, s) => a + monthlyCost(s), 0);
+  const end30 = isoOf(new Date(Date.now() + 30 * 864e5));
+  const next30 = on.reduce((a, s) => a + paymentsBetween(s, today(), end30).length * s.amt, 0);
+  const soon = subsDueSoon();
+  const byAcct = {}; for (const s of on) byAcct[s.account || 'Not set'] = (byAcct[s.account || 'Not set'] || 0) + monthlyCost(s);
+  const shown = subFilter === 'all' ? all : all.filter(s => (s.account || 'Not set') === subFilter);
+  return `${header('Subscriptions', 'What renews, and when')}
+  <div class="grid">
+  <section class="hero" style="background:#0b6b62">
+    <div style="font-size:14px;opacity:.92">Subscriptions cost you</div>
+    <div class="big num">${fmt(month)}<span style="font-size:20px;font-weight:600"> a month</span></div>
+    <div style="font-size:14px;opacity:.92">${fmt(month * 12)} a year · ${on.length} active${all.length > on.length ? ', ' + (all.length - on.length) + ' paused' : ''}</div>
+    <div class="stats"><div><span>Next 30 days</span><b>${fmt(next30)}</b></div><div><span>Due soon</span><b>${soon.length}</b></div><div><span>Next one</span><b>${on.length ? esc(shortDate(nextDue(on[0]))) : '–'}</b></div></div>
+  </section>
+  <section class="card">
+    <h2>Reminders</h2>
+    ${soon.map(({ s, d, n }) => `<div class="alert ${n <= 1 ? 'warn' : 'info'}"><span class="dot"></span><div style="flex:1;min-width:0"><b>${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div><button class="small" data-a="subpaid" data-id="${esc(s.id)}">Paid</button></div>`).join('') || '<div class="alert good"><span class="dot"></span><div><b>Nothing due right now</b><div class="mute">Each subscription warns you here as many days ahead as you choose</div></div></div>'}
+    <div class="gap"></div>
+    <div class="mute">To get a notification on your phone, add the reminders to your Calendar. Each payment gets an alert at your chosen lead time and repeats with the subscription.</div>
+    <div class="two" style="margin-top:8px"><div><label for="rt">Alert time</label><input id="rt" type="time" value="${esc(S().remindTime || '09:00')}" data-live="remindtime"></div><div style="align-self:end"><button class="pri wide" data-a="subcal" ${on.length ? '' : 'disabled'}>Add all to Calendar</button></div></div>
+  </section>
+  <section class="card">
+    <h2>Paid from</h2>
+    <div class="list">${Object.entries(byAcct).sort((a, b) => b[1] - a[1]).map(([a, v]) => `<div class="item row"><button class="link acctbtn" data-a="subfilter" data-id="${esc(subFilter === a ? 'all' : a)}" aria-pressed="${subFilter === a}">${acctChip(a)}</button><span class="amt">${fmt(v)}<span class="mute"> /mo</span></span></div>`).join('') || '<div class="empty">Add a subscription to see which account pays for what.</div>'}</div>
+    <details style="margin-top:6px"><summary>Account logos</summary>
+      <div class="mute">Upload a logo for an account, or leave it to use the bank's own website icon.</div>
+      ${subAccounts().map(a => `<div class="item row" style="padding:6px 0">${acctChip(a)}<span class="row"><label class="link filebtn">Upload<input type="file" accept="image/*" data-acctlogo="${esc(a)}"></label>${(S().acctLogos || {})[a] ? `<button class="link bad" data-a="acctlogodel" data-id="${esc(a)}">Reset</button>` : ''}</span></div>`).join('')}
+      <form data-f="newacct" class="two" style="margin-top:8px"><input name="name" placeholder="Another card or account" aria-label="New account" required><button>Add account</button></form>
+    </details>
+  </section>
+  </div>
+  <div class="row" style="margin:18px 0 10px"><h2 style="margin:0">Your subscriptions ${subFilter !== 'all' ? `<span class="mute">from ${esc(subFilter)}</span>` : ''}</h2>${subFilter !== 'all' ? '<button class="link" data-a="subfilter" data-id="all">Show all</button>' : `<button class="link" data-a="subedit" data-id="new">+ Add</button>`}</div>
+  <div class="grid">
+  ${subEditing === 'new' ? subEditor(null) : ''}
+  ${shown.map(s => subEditing === s.id ? subEditor(s) : subCard(s)).join('')}
+  ${!all.length && subEditing !== 'new' ? `<section class="card span"><div class="empty">No subscriptions yet. Tap + Add, or pick one:</div><div class="pills" style="margin-top:8px">${SUB_PRESETS.slice(0, 8).map(([n]) => `<button data-a="subpreset" data-id="${esc(n)}">${esc(n)}</button>`).join('')}</div></section>` : ''}
+  </div>`;
+}
+function subCard(s) {
+  const d = nextDue(s), n = daysUntil(d), paid = !!get(subPaidId(s, d));
+  return `<section class="card subcard${s.paused ? ' paused' : ''}">
+    <div class="row top"><div class="row" style="justify-content:flex-start;min-width:0">${logoFor(s.name, s.logo, s.color)}<div class="ellip"><h3 style="margin:0">${esc(s.name)}</h3><div class="mute">${fmt(s.amt)} ${esc(CYCLES[s.cycle]?.[1] || '')}${s.cycle !== 'month' ? ' · ' + fmt(monthlyCost(s)) + '/mo' : ''}</div></div></div>
+    <button class="link" data-a="subedit" data-id="${esc(s.id)}">Edit</button></div>
+    <div class="row" style="margin-top:10px"><div><div class="mute">${s.paused ? 'Paused' : 'Next payment'}</div><b>${s.paused ? 'No reminders' : esc(new Date(d + 'T12:00:00').toLocaleDateString('en-IE', { weekday: 'short', day: 'numeric', month: 'short' })) + ' · ' + whenText(n)}</b></div>${acctChip(s.account)}</div>
+    <div class="row" style="margin-top:8px"><span class="pill">🔔 ${esc(remindLabel(s.remind ?? 3))}</span>${s.paused ? '' : paid ? '<span class="pill good">Logged as paid</span>' : n <= (s.remind ?? 3) ? `<button class="small" data-a="subpaid" data-id="${esc(s.id)}">Mark paid</button>` : ''}</div>
+  </section>`;
+}
+function subEditor(s) {
+  const x = s || { name: '', amt: 0, cycle: 'month', first: today(), account: 'Monzo', remind: 3, cat: 'bills', site: '', ...(subPreset || {}) };
+  const logo = subDraftLogo ?? x.logo ?? '';
+  const r = x.remind ?? 3;
+  return `<form class="card span" data-f="sub" data-id="${esc(s ? s.id : '')}">
+    <h2>${s ? 'Edit ' + esc(s.name) : 'Add a subscription'}</h2>
+    ${s ? '' : `<div class="pills">${SUB_PRESETS.map(([n]) => `<button type="button" data-a="subpreset" data-id="${esc(n)}">${esc(n)}</button>`).join('')}</div>`}
+    <div class="two"><div><label for="sn">Name</label><input id="sn" name="name" required value="${esc(x.name)}" autocomplete="off"></div><div><label for="sa">Amount (€)</label><input id="sa" name="amt" inputmode="decimal" required value="${x.amt ? (x.amt / 100).toFixed(2) : ''}" autocomplete="off"></div></div>
+    <div class="two"><div><label for="sc">How often</label><select id="sc" name="cycle">${Object.entries(CYCLES).map(([k, [n]]) => `<option value="${k}"${k === x.cycle ? ' selected' : ''}>${n}</option>`).join('')}</select></div><div><label for="sf">A payment date (any past or next one)</label><input id="sf" type="date" name="first" required value="${esc(x.first)}"></div></div>
+    <div class="two"><div><label for="sp">Paid from</label><select id="sp" name="account">${subAccounts().map(a => `<option${a === x.account ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select></div><div><label for="sk">Spending category</label><select id="sk" name="cat">${catOpts(x.cat || 'bills')}</select></div></div>
+    <label>Remind me</label>
+    <div class="pills">${REMIND_CHOICES.map(n => `<button type="button" data-a="subremind" data-id="${n}" class="${n === r ? 'on' : ''}">${n === 0 ? 'On the day' : n + (n === 1 ? ' day' : ' days')}</button>`).join('')}<input name="remind" aria-label="Days before, your own number" style="width:84px" inputmode="numeric" value="${r}"></div>
+    <div class="mute" style="margin-top:4px">Type any number of days before the payment.</div>
+    <label>Logo</label>
+    <div class="row" style="justify-content:flex-start">${logoFor(x.name || '?', logo, x.color)}<label class="link filebtn">Upload picture<input type="file" accept="image/*" id="sublogo"></label>${logo ? '<button type="button" class="link bad" data-a="sublogodel">Remove</button>' : ''}</div>
+    <div class="two" style="margin-top:6px"><input name="site" placeholder="or its website, e.g. netflix.com" aria-label="Website for the logo" value="${esc(x.site || '')}" autocomplete="off"><button type="button" data-a="sublogosite">Use website logo</button></div>
+    <input type="hidden" name="logo" value="${esc(logo)}">
+    <label class="check" style="margin-top:12px"><input type="checkbox" name="paused"${x.paused ? ' checked' : ''}>Paused or cancelled (keeps it here, stops reminders)</label>
+    <label for="snote">Notes</label><input id="snote" name="notes" value="${esc(x.notes || '')}" placeholder="e.g. Family plan, cancel before trial ends">
+    <div class="gap"></div>
+    <div class="two"><button class="pri">Save</button><button type="button" data-a="subcancel">Cancel</button></div>
+    ${s ? `<div class="row" style="margin-top:8px"><button type="button" class="link" data-a="subcalone" data-id="${esc(s.id)}">Add to Calendar</button><button type="button" class="link bad" data-a="delsub" data-id="${esc(s.id)}">Delete</button></div>` : ''}
+  </form>`;
+}
+
+// Make a small square logo picture so it stays light to sync.
+async function logoFromFile(file) {
+  const img = await createImageBitmap(file).catch(() => null); if (!img) throw new Error('img');
+  const size = 128, c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'), k = Math.min(size / img.width, size / img.height);
+  const w = img.width * k, h = img.height * k;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, size, size);
+  g.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+  return c.toDataURL('image/jpeg', .85);
+}
+
+// Calendar file: one repeating all-day event per subscription, with an alert at the chosen lead time.
+function subsICS(list) {
+  const [hh, mm] = (S().remindTime || '09:00').split(':').map(Number);
+  const dt = iso => iso.replace(/-/g, '');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const txt = s => String(s).replace(/\\/g, '\\\\').replace(/[,;]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const rule = s => {
+    const day = +s.first.slice(8);
+    if (s.cycle === 'week') return 'FREQ=WEEKLY';
+    const iv = { month: 1, quarter: 3, half: 6, year: 12 }[s.cycle];
+    return 'FREQ=MONTHLY;INTERVAL=' + iv + (day > 28 ? ';BYMONTHDAY=' + (day === 31 ? -1 : day) : '');
+  };
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Pots//Subscriptions//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Subscriptions'];
+  for (const s of list) {
+    const d = nextDue(s), end = isoOf(new Date(new Date(d + 'T12:00:00').getTime() + 864e5));
+    const mins = (s.remind ?? 3) * 1440 - (hh * 60 + mm);
+    lines.push('BEGIN:VEVENT', 'UID:pots-sub-' + s.id + '@pots', 'DTSTAMP:' + stamp, 'DTSTART;VALUE=DATE:' + dt(d), 'DTEND;VALUE=DATE:' + dt(end), 'RRULE:' + rule(s),
+      'SUMMARY:' + txt(s.name + ' ' + fmt(s.amt) + (s.account ? ' (' + s.account + ')' : '')),
+      'DESCRIPTION:' + txt(fmt(s.amt) + ' ' + (CYCLES[s.cycle]?.[1] || '') + (s.account ? ', paid from ' + s.account : '') + (s.notes ? '. ' + s.notes : '')),
+      'TRANSP:TRANSPARENT', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + txt(s.name + ' ' + fmt(s.amt) + ' ' + (s.remind ? 'in ' + s.remind + ' day' + (s.remind > 1 ? 's' : '') : 'today')),
+      'TRIGGER:' + (mins > 0 ? '-PT' + mins + 'M' : 'PT' + (-mins) + 'M'), 'END:VALARM', 'END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n') + '\r\n';
+}
+async function shareCalendar(list, name) {
+  const text = subsICS(list), file = new File([text], name, { type: 'text/calendar' });
+  // On iPhone the share sheet hands the file straight to Calendar; elsewhere it downloads.
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  download(name, text, 'text/calendar');
+}
+
 /* ---------- Charts ---------- */
 // Chart.js is bundled in vendor/ and loaded the first time Charts opens, so it works offline.
 let chartRange = 6, potsMode = 'savings', chartsFresh = true;
@@ -853,6 +1031,38 @@ document.addEventListener('click', async e => {
     csv = null; tab = 'list'; render();
   }
   else if (a === 'cancelcsv') { csv = null; render(); }
+  else if (a === 'subedit') { subEditing = id; subDraftLogo = null; subPreset = null; render(); if (id === 'new') document.querySelector('[data-f=sub]')?.scrollIntoView({ block: 'start' }); }
+  else if (a === 'subcancel') { subEditing = null; subDraftLogo = null; subPreset = null; render(); }
+  else if (a === 'subpreset') {
+    const [name, site, c] = SUB_PRESETS.find(x => x[0] === id) || [id, '', 'bills'];
+    const f = document.querySelector('[data-f=sub]'), d = f ? Object.fromEntries(new FormData(f)) : {};
+    subPreset = { ...(f ? { amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes } : {}), name, site, cat: c };
+    subDraftLogo = siteIcon(site); subEditing = 'new'; render(); $('sa')?.focus();
+  }
+  else if (a === 'subremind') { const f = b.closest('form'); f.remind.value = id; f.querySelectorAll('[data-a=subremind]').forEach(x => x.classList.toggle('on', x === b)); }
+  else if (a === 'sublogosite' || a === 'sublogodel') {
+    const f = b.closest('form'), site = cleanSite(f.site.value);
+    if (a === 'sublogosite' && !site) return toast('Type the website first, e.g. netflix.com');
+    subDraftLogo = a === 'sublogodel' ? '' : siteIcon(site);
+    const d = Object.fromEntries(new FormData(f));
+    subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site, paused: !!d.paused };
+    if (subEditing !== 'new') { const cur = get(subEditing); if (cur) subPreset = { ...cur, ...subPreset }; }
+    render();
+  }
+  else if (a === 'subpaid') {
+    const sub = get(id); if (!sub) return;
+    const x = { id, ...sub }, d = nextDue(x);
+    put('tx', subPaidId(x, d), { type: 'out', desc: sub.name, amt: sub.amt, cat: sub.cat || 'bills', date: d < today() ? d : today(), at: Date.now(), src: 'sub', sub: id });
+    toast(sub.name + ' ' + fmt(sub.amt) + ' logged as spending'); render();
+  }
+  else if (a === 'subcal') { await shareCalendar(subs().filter(s => !s.paused), 'subscriptions.ics'); }
+  else if (a === 'subcalone') { const sub = get(id); if (sub) await shareCalendar([{ id, ...sub }], sub.name.replace(/[^\w]+/g, '-').toLowerCase() + '.ics'); }
+  else if (a === 'subfilter') { subFilter = id; render(); }
+  else if (a === 'acctlogodel') { const s = S(), l = { ...(s.acctLogos || {}) }; delete l[id]; put('settings', 'settings', { ...s, acctLogos: l }); render(); }
+  else if (a === 'delsub') {
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again to delete'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = 'Delete'; } }, 3000); return; }
+    del(id); subEditing = null; render(); toast('Subscription deleted');
+  }
   else if (a === 'export') {
     const q = s => '"' + String(s).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
     const lines = ['Date,Description,Amount,Category'];
@@ -881,6 +1091,14 @@ document.addEventListener('change', e => {
   else if (t.id === 'restore' && t.files[0]) t.files[0].text().then(txt => {
     try { const list = JSON.parse(txt); if (!Array.isArray(list)) throw 0; for (const r of list) if (r.id && r.kind && r.data) put(r.kind, r.id, r.data); toast(list.length + ' items restored'); render(); } catch { toast('That is not a Pots backup file.'); }
   });
+  else if (t.id === 'sublogo' && t.files[0]) logoFromFile(t.files[0]).then(url => {
+    const f = t.closest('form'), d = Object.fromEntries(new FormData(f));
+    subDraftLogo = url; subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site: d.site, paused: !!d.paused };
+    if (subEditing !== 'new') { const cur = get(subEditing); if (cur) subPreset = { ...cur, ...subPreset }; }
+    render();
+  }).catch(() => toast('Could not read that picture'));
+  else if (t.dataset.acctlogo && t.files[0]) logoFromFile(t.files[0]).then(url => { const s = S(); put('settings', 'settings', { ...s, acctLogos: { ...(s.acctLogos || {}), [t.dataset.acctlogo]: url } }); toast('Logo saved'); render(); }).catch(() => toast('Could not read that picture'));
+  else if (t.id === 'rt' && t.value) { put('settings', 'settings', { ...S(), remindTime: t.value }); toast('Calendar alerts at ' + t.value + '. Add them to Calendar again to update.'); }
   else if (t.dataset.row) { csv.rows[t.dataset.row].on = t.checked; const b = document.querySelector('[data-a=import]'); if (b) b.textContent = 'Import ' + csv.rows.filter(r => r.on).length; }
   else if (t.dataset.rowcat) { const r = csv.rows[t.dataset.rowcat]; r.cat = t.value; learn(r.desc, t.value); }
   else if (t.dataset.recat) { const x = get(t.dataset.recat); if (x) { put('tx', t.dataset.recat, { ...x, cat: t.value }); learn(x.desc, t.value); toast('Saved. ' + merchantKey(x.desc) + ' will go to ' + cat(t.value).name + ' from now on.'); render(); } }
@@ -941,6 +1159,17 @@ document.addEventListener('submit', async e => {
     const pal = PALETTE[pots().length % PALETTE.length];
     put('pot', 'pot-' + uid(), { name: d.name.trim(), group: d.group, bank: d.bank.trim(), target: Math.abs(cents(d.target)), by: d.by, opening: cents(d.opening), openingDate: today(), color: pal[0], tint: pal[1], order: 50 + pots().length });
     toast('Pot added'); render();
+  }
+  else if (k === 'sub') {
+    const amt = Math.abs(cents(d.amt)); if (!amt) return toast('Type the amount');
+    const old = f.dataset.id ? get(f.dataset.id) : null, sid = f.dataset.id || 'sub-' + uid();
+    const pal = PALETTE[(live('sub').length) % PALETTE.length];
+    put('sub', sid, { ...(old || { color: pal[0] }), name: d.name.trim().slice(0, 40), amt, cycle: CYCLES[d.cycle] ? d.cycle : 'month', first: d.first || today(), account: d.account, cat: d.cat, remind: Math.min(365, Math.max(0, parseInt(d.remind) || 0)), logo: d.logo || '', site: cleanSite(d.site), paused: !!d.paused, notes: (d.notes || '').trim().slice(0, 120) });
+    subEditing = null; subDraftLogo = null; subPreset = null; toast(old ? 'Saved' : 'Subscription added'); render();
+  }
+  else if (k === 'newacct') {
+    const name = d.name.trim().slice(0, 30); if (!name) return;
+    const s = S(); put('settings', 'settings', { ...s, subAccounts: [...new Set([...(s.subAccounts || []), name])] }); toast(name + ' added'); render();
   }
   else if (k === 'settings') {
     const s = S();
