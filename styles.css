@@ -120,3 +120,20 @@ header.top>div:first-child{min-width:0}
 .charthead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:10px}
 .charthead>div:first-child{flex:1 1 220px;min-width:0}
 .charthead .seg{flex:0 1 300px;margin:0}
+
+/* Subscriptions */
+.logo{position:relative;flex:none;width:44px;height:44px;border-radius:12px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(27,24,64,.08);font-family:Outfit,system-ui,sans-serif;font-size:18px}
+.logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:5px;opacity:0}
+.logo img.ok{opacity:1;background:#fff}
+.subcard .row.top>.row{gap:12px}
+.subcard.paused{opacity:.6}
+.acct{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink);white-space:nowrap;min-width:0}
+.acct .logo{width:24px;height:24px;border-radius:7px;font-size:12px}
+.acct .logo img{padding:2px}
+button.acctbtn{padding:2px 0;min-height:36px}
+button.acctbtn[aria-pressed=true] .acct{color:var(--acc)}
+.alert .logo{width:32px;height:32px;border-radius:9px;font-size:14px}
+button.alertbtn{width:100%;border:0;text-align:left;min-height:0;cursor:pointer}
+label.filebtn{position:relative;display:inline-flex;align-items:center;margin:0;color:var(--acc);font-weight:600;font-size:15px;padding:6px 8px;min-height:36px;cursor:pointer}
+label.filebtn input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}
+nav.tabs button{font-size:11.5px}
