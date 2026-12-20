@@ -1,0 +1,676 @@
+/* Naira: Graham's Nigerian investments (shares, mutual funds, FGN savings
+   bonds, treasury bills, commercial papers). Values in naira with a euro
+   equivalent. Works on the device first (localStorage) and syncs through the
+   same Supabase table and login as Pots (records of kind ng-…).
+   Charts are 3D (../chart3d.js). */
+'use strict';
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad = n => String(n).padStart(2, '0');
+const isoOf = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const today = () => isoOf(new Date());
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoOf(d); };
+const addMonths = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1 + n, 1); const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate(); return isoOf(new Date(t.getFullYear(), t.getMonth(), Math.min(d, last))); };
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
+const num = v => { const n = parseFloat(String(v ?? '').replace(/[₦€,\s]/g, '')); return isFinite(n) ? n : 0; };
+const fd = iso => iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '–';
+const fds = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+const ymOf = iso => iso.slice(0, 7);
+const monthsFrom = (startYm, n) => Array.from({ length: n }, (_, i) => ymOf(addMonths(startYm + '-01', i)));
+const monthLabel = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'short' }) + (m === 1 ? ' ' + String(y).slice(2) : ''); };
+const sum = (a, f = x => x) => a.reduce((t, x) => t + (f(x) || 0), 0);
+
+const N = n => (n < 0 ? '−' : '') + '₦' + Math.round(Math.abs(n)).toLocaleString('en-GB');
+const N2 = n => '₦' + Number(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const NS = n => (n >= 0 ? '+' : '−') + N(Math.abs(n));
+const Nk = n => { const a = Math.abs(n), s = n < 0 ? '−₦' : '₦'; return a >= 1e9 ? s + +(a / 1e9).toFixed(1) + 'bn' : a >= 1e6 ? s + +(a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'm' : a >= 1e3 ? s + Math.round(a / 1e3) + 'k' : s + Math.round(a); };
+const rate = () => S().rate > 0 ? S().rate : 1700;
+const E = n => { const v = n / rate(), a = Math.abs(v); return (v < 0 ? '−' : '') + '€' + (a >= 100 ? Math.round(a).toLocaleString('en-GB') : a.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })); };
+const ES = n => (n >= 0 ? '+' : '−') + E(Math.abs(n));
+const P = n => (n >= 0 ? '+' : '−') + Math.abs(n).toFixed(1) + '%';
+const pc = n => n >= 0 ? 'good' : 'bad';
+const lum = c => { const n = parseInt(String(c).slice(1, 7), 16); return isFinite(n) ? ((n >> 16 & 255) * .299 + (n >> 8 & 255) * .587 + (n & 255) * .114) / 255 : 1; };
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 2400); }
+const siteIcon = d => 'https://www.google.com/s2/favicons?sz=128&domain=' + encodeURIComponent(String(d).trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
+
+const ASSETS = {
+  shares: { name: 'Shares', short: 'Shares', color: '#FF5A36', soft: '#FFE1D8' },
+  funds: { name: 'Mutual funds', short: 'Funds', color: '#00B3A4', soft: '#CDF2EE' },
+  bonds: { name: 'Savings bonds', short: 'Bonds', color: '#3D7BFF', soft: '#DCE7FF' },
+  bills: { name: 'Treasury bills', short: 'T-bills', color: '#FFC23D', soft: '#FFF0C7' },
+  cps: { name: 'Commercial papers', short: 'CP', color: '#9BD94A', soft: '#E6F6D2' }
+};
+const PALETTE = ['#FF5A36', '#FFC23D', '#00B3A4', '#3D7BFF', '#9BD94A', '#FF7EB6', '#36C5F0', '#FF9F1C', '#7E5BEF', '#C6F432', '#FFE14D', '#13161F'];
+const PROV_TYPES = { broker: 'Stockbroker', fund: 'Fund manager', issuer: 'Issuer', bank: 'Bank or platform' };
+const KINDS = { set: 'ng-set', prov: 'ng-prov', share: 'ng-share', div: 'ng-div', fund: 'ng-fund', dist: 'ng-dist', bond: 'ng-bond', bill: 'ng-bill', cp: 'ng-cp' };
+
+/* ---------- local store + sync (same table and login as Pots) ---------- */
+const CFG = window.POTS_CONFIG || {};
+const SYNC = !!(CFG.supabaseUrl && CFG.supabaseKey && window.supabase);
+const sb = SYNC ? window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'pots-auth' } }) : null;
+let user = null, recs = {}, cursor = '', syncState = 'idle', storeKey = 'naira-local';
+
+function loadLocal() { try { const d = JSON.parse(localStorage.getItem(storeKey)) || {}; recs = d.recs || {}; cursor = d.cursor || ''; } catch { recs = {}; cursor = ''; } }
+function saveLocal() { try { localStorage.setItem(storeKey, JSON.stringify({ recs, cursor })); } catch { toast('This device is out of storage space.'); } }
+const live = kind => Object.values(recs).filter(r => r.kind === kind && !r.deleted).map(r => ({ id: r.id, ...r.data }));
+const get = id => (recs[id] && !recs[id].deleted) ? { id, ...recs[id].data } : null;
+function put(kind, id, data) {
+  const old = recs[id]; const { id: _x, ...clean } = data;
+  recs[id] = { id, kind, data: clean, deleted: false, updated_at: old?.updated_at || '', dirty: true, rev: (old?.rev || 0) + 1 };
+  saveLocal(); schedulePush();
+}
+function del(id) { const r = recs[id]; if (!r) return; recs[id] = { ...r, deleted: true, dirty: true, rev: (r.rev || 0) + 1 }; saveLocal(); schedulePush(); }
+let pushTimer = null;
+function schedulePush() { if (!SYNC || !user) return; clearTimeout(pushTimer); pushTimer = setTimeout(sync, 700); }
+let syncing = null;
+async function sync() {
+  if (!SYNC || !user) return;
+  if (syncing) { syncing.again = true; return syncing.p; }
+  const job = { again: false };
+  job.p = (async () => {
+    setSync('syncing');
+    try { do { job.again = false; await pushDirty(); await pull(); } while (job.again); setSync('idle'); }
+    catch (e) { console.warn('sync', e); setSync(navigator.onLine === false ? 'offline' : 'error'); }
+    finally { syncing = null; }
+  })();
+  syncing = job; return job.p;
+}
+async function pushDirty() {
+  const dirty = Object.values(recs).filter(r => r.dirty);
+  for (let i = 0; i < dirty.length; i += 200) {
+    const chunk = dirty.slice(i, i + 200), revs = chunk.map(r => r.rev);
+    const { data, error } = await sb.from('et_records').upsert(chunk.map(r => ({ user_id: user.id, id: r.id, kind: r.kind, data: r.data, deleted: !!r.deleted })), { onConflict: 'user_id,id' }).select('id,updated_at');
+    if (error) throw error;
+    const at = Object.fromEntries((data || []).map(x => [x.id, x.updated_at]));
+    chunk.forEach((r, j) => { const cur = recs[r.id]; if (cur && cur.rev === revs[j]) { cur.dirty = false; if (at[r.id]) cur.updated_at = at[r.id]; } });
+    saveLocal();
+  }
+}
+async function pull() {
+  let changed = false;
+  for (;;) {
+    let q = sb.from('et_records').select('id,kind,data,deleted,updated_at').like('kind', 'ng-%').order('updated_at', { ascending: true }).limit(1000);
+    if (cursor) q = q.gt('updated_at', cursor);
+    const { data, error } = await q; if (error) throw error;
+    for (const row of data) {
+      const cur = recs[row.id];
+      if (!cur || !cur.dirty) { recs[row.id] = { id: row.id, kind: row.kind, data: row.data, deleted: row.deleted, updated_at: row.updated_at, dirty: false, rev: cur?.rev || 0 }; changed = true; }
+      if (row.updated_at > cursor) cursor = row.updated_at;
+    }
+    if (data.length < 1000) break;
+  }
+  saveLocal(); if (changed) softRender();
+}
+function setSync(s) { syncState = s; const el = $('syncdot'); if (el) el.outerHTML = syncBadge(); }
+function syncBadge() {
+  if (!SYNC) return '<span id="syncdot" class="sync warn">This device only</span>';
+  const m = { idle: ['ok', 'Synced'], syncing: ['', 'Syncing…'], offline: ['warn', 'Offline'], error: ['warn', 'Sync problem'] }[syncState];
+  return `<span id="syncdot" class="sync ${m[0]}">${m[1]}</span>`;
+}
+
+/* ---------- data ---------- */
+const DEFAULT_SET = { rate: 1700, rateDate: '', rateAuto: true };
+const S = () => ({ ...DEFAULT_SET, ...(get('ng-settings') || {}) });
+const provs = () => live(KINDS.prov).sort((a, b) => a.name.localeCompare(b.name));
+const prov = id => get(id) || { name: 'Not set', color: '#E8E2D4' };
+const shares = () => live(KINDS.share).sort((a, b) => a.sym.localeCompare(b.sym));
+const funds = () => live(KINDS.fund).sort((a, b) => a.name.localeCompare(b.name));
+const bonds = () => live(KINDS.bond).sort((a, b) => a.issue.localeCompare(b.issue));
+const bills = () => live(KINDS.bill).sort((a, b) => matOf(a).localeCompare(matOf(b)));
+const cps = () => live(KINDS.cp).sort((a, b) => matOf(a).localeCompare(matOf(b)));
+const divs = () => live(KINDS.div).sort((a, b) => b.date.localeCompare(a.date));
+const dists = () => live(KINDS.dist).sort((a, b) => b.date.localeCompare(a.date));
+
+function shareCalc(s) { const value = s.qty * s.px, cost = s.qty * s.avg, pl = value - cost; return { ...s, value, cost, pl, plp: cost ? pl / cost * 100 : 0 }; }
+const fundCalc = shareCalc;
+const bondEnd = b => addMonths(b.issue, Math.round(b.years * 12));
+function coupons(b) {
+  const n = Math.round(b.years * 4), amt = b.face * b.rate / 100 / 4, t = today(), out = [];
+  for (let i = 1; i <= n; i++) { const date = addMonths(b.issue, 3 * i); const got = !!(b.got || {})[i]; out.push({ i, date, amt, got, past: date <= t, last: i === n, state: got ? 'got' : date <= t ? 'due' : 'future' }); }
+  return out;
+}
+function bondCalc(b) {
+  const cs = coupons(b), paid = sum(cs.filter(c => c.got), c => c.amt), total = sum(cs, c => c.amt), end = bondEnd(b), matured = today() >= end;
+  return { ...b, cs, paid, total, rem: total - paid, end, matured, value: matured ? 0 : b.face, each: b.face * b.rate / 100 / 4, next: cs.find(c => !c.got) };
+}
+const matOf = x => addDays(x.issue, x.days);
+function discCalc(x) {
+  const mat = matOf(x), disc = x.face * x.rate / 100 * x.days / 365, cost = x.face - disc, t = today();
+  const el = Math.max(0, Math.min(x.days, daysBetween(x.issue, t))), matured = t >= mat;
+  return { ...x, mat, disc, cost, matured, left: Math.max(0, daysBetween(t, mat)), prog: el / x.days, earned: disc * el / x.days, value: matured ? 0 : cost + disc * el / x.days, yld: cost ? disc / cost * 365 / x.days * 100 : 0 };
+}
+function totals() {
+  const sh = shares().map(shareCalc), fu = funds().map(fundCalc), bo = bonds().map(bondCalc), bi = bills().map(discCalc), cp = cps().map(discCalc);
+  const by = {
+    shares: { value: sum(sh, x => x.value), cost: sum(sh, x => x.cost), n: sh.length },
+    funds: { value: sum(fu, x => x.value), cost: sum(fu, x => x.cost), n: fu.length },
+    bonds: { value: sum(bo, x => x.value), cost: sum(bo, x => x.value), n: bo.filter(x => !x.matured).length },
+    bills: { value: sum(bi, x => x.value), cost: sum(bi.filter(x => !x.matured), x => x.cost), n: bi.filter(x => !x.matured).length },
+    cps: { value: sum(cp, x => x.value), cost: sum(cp.filter(x => !x.matured), x => x.cost), n: cp.filter(x => !x.matured).length }
+  };
+  const value = sum(Object.values(by), x => x.value), cost = sum(Object.values(by), x => x.cost);
+  return { sh, fu, bo, bi, cp, by, value, cost };
+}
+// Every payment received, for the income charts: dividends, fund payouts, coupons ticked, bills/CP interest at maturity.
+function incomeEvents() {
+  const t = today(), shareOf = Object.fromEntries(shares().map(s => [s.id, s])), fundOf = Object.fromEntries(funds().map(f => [f.id, f]));
+  const ev = [];
+  for (const d of divs()) ev.push({ type: 'Dividends', date: d.date, amt: d.amount, what: (shareOf[d.share] || {}).sym || 'Dividend' });
+  for (const d of dists()) ev.push({ type: 'Fund payouts', date: d.date, amt: d.amount, what: (fundOf[d.fund] || {}).name || 'Fund payout' });
+  for (const b of bonds()) for (const c of coupons(b)) if (c.got) ev.push({ type: 'Coupons', date: c.date, amt: c.amt, what: b.name });
+  for (const x of [...bills(), ...cps()].map(discCalc)) if (x.matured) ev.push({ type: 'Bills & CP interest', date: x.mat, amt: x.disc, what: x.name });
+  return ev.filter(e => e.date <= t);
+}
+const INCOME_COLORS = { 'Dividends': ASSETS.shares.color, 'Fund payouts': ASSETS.funds.color, 'Coupons': ASSETS.bonds.color, 'Bills & CP interest': ASSETS.bills.color };
+
+/* ---------- 3D charts ---------- */
+const C3D_THEME = { font: 'Inter, system-ui, sans-serif', text: '#4A4F5C', strong: '#13161F', grid: 'rgba(19,22,31,.14)', wall: 'rgba(19,22,31,.035)', floor: 'rgba(19,22,31,.07)', tipBg: '#13161F', edge: 'rgba(19,22,31,.6)' };
+let pending = [], mounted = [], fresh = true;
+function chart(id, kind, cfg, cls = '') { pending.push({ id, kind, cfg }); return `<div id="${id}" class="chart ${cls}"></div>`; }
+function mountCharts() {
+  while (mounted.length) mounted.pop().destroy();
+  if (!window.Chart3D) { pending = []; return; }
+  for (const p of pending) { const el = $(p.id); if (el) mounted.push(Chart3D[p.kind](el, { theme: C3D_THEME, fmt: N, fmtAxis: Nk, minSpan: 1000, animate: fresh, ...p.cfg })); }
+  pending = []; fresh = false;
+}
+
+/* ---------- logos ---------- */
+function logo(name, pic, color, size = '') {
+  const letters = esc(String(name || '?').replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?');
+  return `<span class="logo ${size}" style="background:${esc(color || '#E8E2D4')}">${letters}${pic ? `<img src="${esc(pic)}" alt="" referrerpolicy="no-referrer" onload="this.className='ok'" onerror="this.remove()">` : ''}</span>`;
+}
+const provPic = p => p.logo || (p.site ? siteIcon(p.site) : '');
+const provLogo = (id, size) => { const p = prov(id); return logo(p.name, provPic(p), p.color, size); };
+const provChip = id => id ? `<span class="chip">${provLogo(id, 'sm')}<span class="ellip">${esc(prov(id).name)}</span></span>` : '<span class="mute">No provider</span>';
+const provOpts = (sel, types) => `<option value="">Choose…</option>${provs().filter(p => !types || types.includes(p.type)).map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}`;
+
+/* ---------- views ---------- */
+let page = 'home', edit = null, priceFor = null, divFor = null, incomeRange = 12, loginMode = 'in', loginMsg = '';
+const PAGES = [['home', 'Overview', '#FFFFFF'], ['shares', 'Shares', ASSETS.shares.color], ['funds', 'Funds', ASSETS.funds.color], ['bonds', 'Bonds', ASSETS.bonds.color], ['bills', 'T-bills', ASSETS.bills.color], ['cps', 'CP', ASSETS.cps.color]];
+const svg = n => ({
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
+}[n]);
+
+function render() {
+  const app = $('app');
+  if (SYNC && !user) { app.innerHTML = loginView(); return; }
+  pending = [];
+  const views = { home: homeView, shares: sharesView, funds: fundsView, bonds: bondsView, bills: () => discView('bills'), cps: () => discView('cps'), settings: settingsView };
+  const body = (views[page] || homeView)();
+  const nav = PAGES.map(([k, n, c]) => `<button class="navlink" data-a="page" data-id="${k}" ${page === k ? 'aria-current="page"' : ''} style="${page === k ? 'background:' + c : ''}"><span class="dot" style="background:${c}"></span>${n}</button>`).join('');
+  app.innerHTML = `<header class="top"><div class="in">
+    <div class="brand"><img src="icons/icon-192.png" alt=""><div><b>Naira</b><span>Investments · Nigeria</span></div></div>
+    ${syncBadge()}<button class="ratechip num" data-a="page" data-id="settings" aria-label="Exchange rate, change in Settings">€1 = ₦${rate().toLocaleString('en-GB')}</button>
+    <button class="iconbtn" data-a="page" data-id="settings" aria-label="Settings">${svg('gear')}</button>
+    <nav class="topnav" aria-label="Investment pages">${nav}</nav></div></header>
+  <main>${body}</main>
+  <nav class="tabs" aria-label="Investment pages">${PAGES.map(([k, n, c]) => `<button data-a="page" data-id="${k}" style="--c:${c}" ${page === k ? 'aria-current="page"' : ''}><span class="dot" style="background:${c}"></span>${n}</button>`).join('')}</nav>`;
+  mountCharts();
+}
+function softRender() { const a = document.activeElement; if (a && a.matches('input,select,textarea') && a.closest('main')) return; render(); }
+
+function loginView() {
+  return `<main><form class="card login" data-f="login">
+    <img src="icons/icon-192.png" alt="">
+    <h1>${loginMode === 'in' ? 'Sign in to Naira' : 'Create your login'}</h1>
+    <p class="mute" style="margin-top:6px">Same email and password as Pots. Your investments sync between iPhone and iPad.</p>
+    <label for="em">Email</label><input id="em" type="email" name="email" autocomplete="username" required>
+    <label for="pw">Password</label><input id="pw" type="password" name="password" autocomplete="${loginMode === 'in' ? 'current-password' : 'new-password'}" minlength="8" required>
+    <div class="gap"></div><button class="pri" style="width:100%">${loginMode === 'in' ? 'Sign in' : 'Create login'}</button>
+    <button type="button" class="link" style="width:100%;margin-top:6px" data-a="loginmode">${loginMode === 'in' ? 'First time? Create your login' : 'Already have a login? Sign in'}</button>
+    ${loginMsg ? `<div class="alert warn" style="margin-top:10px">${esc(loginMsg)}</div>` : ''}
+  </form></main>`;
+}
+
+function pageHead(title, sub, color, actions = '') {
+  return `<div class="pagehead"><div><div class="row start"><span class="dot" style="width:16px;height:16px;background:${color}"></span><span class="lbl">${esc(sub)}</span></div><h1 style="margin-top:6px">${esc(title)}</h1></div>${actions}</div>`;
+}
+const stat = (label, v, sub, cls = '') => `<div class="stat"><span class="lbl">${label}</span><b class="num ${cls}">${v}</b>${sub ? `<span class="mute num">${sub}</span>` : ''}</div>`;
+const emptyStart = () => !shares().length && !funds().length && !bonds().length && !bills().length && !cps().length;
+
+/* Overview */
+function homeView() {
+  const T = totals(), t = today(), yr = t.slice(0, 4);
+  const ev = incomeEvents(), thisYear = sum(ev.filter(e => e.date.startsWith(yr)), e => e.amt);
+  const gain = sum(T.sh, x => x.pl) + sum(T.fu, x => x.pl);
+  const up = upcoming(90);
+  const months = monthsFrom(ymOf(addMonths(t, -(incomeRange - 1))), incomeRange);
+  const types = Object.keys(INCOME_COLORS);
+  const byProv = {};
+  for (const x of T.sh) byProv[x.broker] = (byProv[x.broker] || 0) + x.value;
+  for (const x of T.fu) byProv[x.manager] = (byProv[x.manager] || 0) + x.value;
+  for (const x of [...T.bo, ...T.bi, ...T.cp]) if (x.value) byProv[x.provider] = (byProv[x.provider] || 0) + x.value;
+  const provRows = Object.entries(byProv).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  return `${pageHead('Your investments', 'Overview', '#fff')}
+  ${emptyStart() ? `<section class="card" style="background:${ASSETS.bills.soft}"><h2>Start here</h2><p style="margin-top:6px">Add your stockbrokers, fund managers and banks under Settings › Providers, then add each holding on its page. Or load the sample portfolio to see how it all looks, and remove it later in one tap.</p><div class="row start wrap" style="margin-top:12px"><button class="pri" data-a="sample">Load sample portfolio</button><button data-a="page" data-id="settings">Add providers</button></div></section>` : ''}
+  <section class="hero" style="background:#13161F;color:#fff">
+    <div><span class="lbl" style="color:#C9CCD3">Total value</span><div class="big num">${N(T.value)}</div><div class="eur num" style="color:#FFC23D">≈ ${E(T.value)}</div></div>
+    <div class="stats" style="color:var(--ink)">
+      ${stat('Shares & funds gain', NS(gain), ES(gain), pc(gain))}
+      ${stat('Income in ' + yr, N(thisYear), E(thisYear))}
+      ${stat('Due next 90 days', N(sum(up, u => u.amt)), up.length + ' payment' + (up.length === 1 ? '' : 's'))}
+    </div>
+  </section>
+  <div class="tiles">${Object.entries(ASSETS).map(([k, a]) => `<button class="tile" data-a="page" data-id="${k}" style="background:${a.color}"><span class="lbl" style="color:var(--ink)">${a.name}</span><b class="num">${N(T.by[k].value)}</b><span class="num" style="font-weight:600">${E(T.by[k].value)} · ${T.by[k].n} held</span></button>`).join('')}</div>
+  <div class="grid2">
+    <section class="card"><h2>Where it's invested</h2><p class="mute">Share of today's value by type</p>
+      ${T.value ? chart('ch-alloc', 'donut', { label: 'Investments by type', center: ['Total', Nk(T.value)], items: Object.entries(ASSETS).map(([k, a]) => ({ label: a.name, value: T.by[k].value, color: a.color })), tip: it => E(it.value) }, 'donut') : '<p class="empty">Nothing invested yet.</p>'}
+    </section>
+    <section class="card"><div class="sechead"><div><h2>Income received</h2><p class="mute">Dividends, fund payouts, coupons and interest</p></div><div class="seg">${[6, 12].map(n => `<button class="${incomeRange === n ? 'on' : ''}" data-a="incrange" data-id="${n}">${n} months</button>`).join('')}</div></div>
+      ${ev.length ? chart('ch-income', 'bars', { label: 'Income received per month', labels: months.map(monthLabel), series: types.map(ty => ({ name: ty, color: INCOME_COLORS[ty], values: months.map(m => sum(ev.filter(e => e.type === ty && ymOf(e.date) === m), e => e.amt)) })), hideZero: true, tip: (i, j) => E(sum(ev.filter(e => e.type === types[j] && ymOf(e.date) === months[i]), e => e.amt)) }, 'tall') : '<p class="empty">Payments you log or tick will show here.</p>'}
+    </section>
+  </div>
+  <div class="grid2">
+    <section class="card"><h2>Coming up</h2><p class="mute">Coupons and maturities in the next 90 days</p><div class="gap"></div>${upcomingList(up)}</section>
+    <section class="card"><h2>By provider</h2><p class="mute">Today's value with each broker, fund manager and issuer</p>
+      ${provRows.length ? chart('ch-prov', 'bars', { label: 'Value by provider', labels: provRows.map(([id]) => prov(id).name), series: [{ name: 'Value', color: '#13161F', colors: provRows.map(([id], i) => prov(id).color || PALETTE[i % PALETTE.length]), values: provRows.map(([, v]) => v) }], tip: i => E(provRows[i][1]) }) : '<p class="empty">Link holdings to providers to see this.</p>'}
+      <div class="list">${provRows.map(([id, v]) => `<div class="item row">${provChip(id)}<span class="num"><b>${N(v)}</b> <span class="mute">${E(v)}</span></span></div>`).join('')}</div>
+    </section>
+  </div>
+  <p class="foot">Share and fund prices are the ones you type in, with the date. The euro figures use €1 = ₦${rate().toLocaleString('en-GB')}${S().rateDate ? ' (' + fd(S().rateDate) + ')' : ''}.</p>`;
+}
+function upcoming(days) {
+  const t = today(), end = addDays(t, days), out = [];
+  for (const b of bonds()) for (const c of coupons(b)) if (!c.got && c.date <= end && c.date >= addDays(t, -120)) out.push({ kind: 'coupon', id: b.id, i: c.i, date: c.date, amt: c.amt + (c.last ? b.face : 0), what: b.name, sub: c.last ? `Last coupon + ${N(b.face)} back` : `Coupon ${c.i} of ${Math.round(b.years * 4)}`, color: b.color || ASSETS.bonds.color });
+  for (const [k, list] of [['bills', bills()], ['cps', cps()]]) for (const x of list.map(discCalc)) if (x.mat >= t && x.mat <= end) out.push({ kind: k, id: x.id, date: x.mat, amt: x.face, what: x.name, sub: `Matures · ${N(x.disc)} interest`, color: x.color || ASSETS[k].color });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+function upcomingList(up) {
+  if (!up.length) return '<div class="alert ok"><span class="dot" style="background:#0A7F4F"></span><div><b>Nothing due in the next 90 days</b></div></div>';
+  const t = today();
+  return `<div class="list">${up.map(u => { const n = daysBetween(t, u.date); return `<div class="item row"><div class="row start" style="min-width:0"><span class="dot" style="background:${esc(u.color)};width:14px;height:14px"></span><div style="min-width:0"><b class="ellip" style="display:block">${esc(u.what)}</b><span class="mute">${esc(u.sub)} · ${n < 0 ? 'was due ' + fds(u.date) : n === 0 ? 'today' : fds(u.date) + ', in ' + n + ' days'}</span></div></div><div style="text-align:right;flex:none"><b class="num">${N(u.amt)}</b><div class="mute num">${E(u.amt)}</div>${u.kind === 'coupon' && u.date <= t ? `<button class="small" data-a="coupon" data-id="${esc(u.id)}" data-i="${u.i}">Received</button>` : ''}</div></div>`; }).join('')}</div>`;
+}
+
+/* Shares */
+function sharesView() {
+  const list = shares().map(shareCalc), a = ASSETS.shares, yr = today().slice(0, 4);
+  const value = sum(list, x => x.value), cost = sum(list, x => x.cost), pl = value - cost;
+  const dv = divs(), dvYear = sum(dv.filter(d => d.date.startsWith(yr)), d => d.amount);
+  const brokers = [...new Set(list.map(x => x.broker))];
+  const months = monthsFrom(ymOf(addMonths(today(), -11)), 12);
+  return `${pageHead('Shares', 'NGX shares', a.color, `<button class="pri" data-a="edit" data-k="share" data-id="new">+ Add a share</button>`)}
+  ${edit && edit.k === 'share' && edit.id === 'new' ? shareForm(null) : ''}
+  <section class="hero" style="background:${a.color}">
+    <div><span class="lbl" style="color:var(--ink)">Shares value today</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
+    <div class="stats">${stat('Paid', N(cost), E(cost))}${stat('Gain or loss', NS(pl), cost ? P(pl / cost * 100) : '', pc(pl))}${stat('Dividends ' + yr, N(dvYear), E(dvYear))}</div>
+  </section>
+  ${list.length ? `<section class="card"><h2>Paid vs worth today</h2><p class="mute">Back row is what you paid, front row is today's value</p>
+    ${chart('ch-sh', 'bars', { label: 'Cost and value of each share', labels: list.map(x => x.sym), series: [{ name: 'Paid', color: '#E8E2D4', values: list.map(x => x.cost) }, { name: 'Worth today', color: a.color, colors: list.map(x => x.color || a.color), values: list.map(x => x.value) }], tip: i => [`${P(list[i].plp)} · ${NS(list[i].pl)}`, E(list[i].value)] }, 'tall')}</section>` : ''}
+  ${brokers.length ? `<section class="sec"><h2>By stockbroker</h2><div class="grid3">${brokers.map(b => { const l = list.filter(x => x.broker === b), v = sum(l, x => x.value), c = sum(l, x => x.cost); return `<div class="card flat"><div class="row start">${provLogo(b, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(prov(b).name)}</h3><p class="mute">${l.map(x => esc(x.sym)).join(' · ')}</p></div></div><div class="kv"><div><small>Value</small><b class="num">${N(v)}</b><small>${E(v)}</small></div><div><small>Gain</small><b class="num ${pc(v - c)}">${NS(v - c)}</b><small>${c ? P((v - c) / c * 100) : ''}</small></div></div></div>`; }).join('')}</div></section>` : ''}
+  <section class="sec"><h2>Holdings</h2><div class="grid3">
+    ${list.map(x => edit && edit.k === 'share' && edit.id === x.id ? shareForm(x) : shareCard(x)).join('') || '<div class="card flat"><p class="empty">No shares yet. Tap + Add a share.</p></div>'}
+  </div></section>
+  <section class="card"><div class="sechead"><div><h2>Dividends received</h2><p class="mute">Last 12 months, by share</p></div>${list.length ? `<button data-a="divfor" data-id="">+ Log a dividend</button>` : ''}</div>
+    ${divFor !== null ? divForm() : ''}
+    ${dv.length ? chart('ch-div', 'bars', { label: 'Dividends per month by share', labels: months.map(monthLabel), series: list.filter(x => dv.some(d => d.share === x.id)).map(x => ({ name: x.sym, color: x.color || a.color, values: months.map(m => sum(dv.filter(d => d.share === x.id && ymOf(d.date) === m), d => d.amount)) })) }, 'tall') : '<p class="empty">No dividends logged yet.</p>'}
+    <div class="list">${dv.slice(0, 30).map(d => { const s = get(d.share) || { sym: '?' }; return `<div class="item row"><div><b>${esc(s.sym)}</b> <span class="mute">${fd(d.date)}${d.per ? ' · ' + N2(d.per) + ' a share' : ''}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this dividend">✕</button></div></div>`; }).join('')}</div>
+  </section>`;
+}
+function shareCard(x) {
+  return `<article class="card" style="border-top:10px solid ${esc(x.color || ASSETS.shares.color)}">
+    <div class="row"><div style="min-width:0"><h3>${esc(x.sym)}</h3><p class="mute ellip">${esc(x.name || '')}</p></div><button class="link" data-a="edit" data-k="share" data-id="${esc(x.id)}">Edit</button></div>
+    <div style="margin-top:8px">${provChip(x.broker)}</div>
+    <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div><small>Price</small><b class="num">${N2(x.px)}</b><small>${x.pxDate ? fds(x.pxDate) : ''}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div></div>
+    ${priceFor === x.id ? priceForm(x, 'share') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">Update price</button><button class="small" data-a="divfor" data-id="${esc(x.id)}">Log dividend</button></div>`}
+  </article>`;
+}
+function priceForm(x, k) {
+  return `<form data-f="price" data-id="${esc(x.id)}" data-k="${k}" class="two" style="margin-top:12px;align-items:end"><div><label for="np-${esc(x.id)}" style="margin-top:0">${k === 'share' ? 'Price per share' : 'Unit price'} (₦)</label><input id="np-${esc(x.id)}" name="px" inputmode="decimal" value="${x.px}" required></div><div class="row"><button class="pri small">Save</button><button type="button" class="small" data-a="price" data-id="">Cancel</button></div></form>`;
+}
+function shareForm(x) {
+  const s = x || { sym: '', name: '', broker: '', qty: '', avg: '', px: '', color: PALETTE[shares().length % PALETTE.length] };
+  return `<form class="card" data-f="share" data-id="${esc(x ? x.id : '')}" style="grid-column:1/-1"><h2>${x ? 'Edit ' + esc(x.sym) : 'Add a share'}</h2>
+    <div class="two"><div><label for="f-sym">Ticker</label><input id="f-sym" name="sym" required value="${esc(s.sym)}" placeholder="e.g. ZENITHBANK" autocapitalize="characters" autocomplete="off"></div><div><label for="f-nm">Company</label><input id="f-nm" name="name" value="${esc(s.name)}" placeholder="e.g. Zenith Bank" autocomplete="off"></div></div>
+    <label for="f-br">Stockbroker</label><select id="f-br" name="broker">${provOpts(s.broker, ['broker', 'bank'])}</select>
+    <div class="three"><div><label for="f-q">Units</label><input id="f-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="f-a">Average paid (₦)</label><input id="f-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="f-p">Price now (₦)</label><input id="f-p" name="px" inputmode="decimal" required value="${s.px}"></div></div>
+    ${colorPick(s.color)}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete share</button>` : ''}</div>
+  </form>`;
+}
+function divForm() {
+  const list = shares();
+  return `<form data-f="div" class="card flat" style="margin:12px 0;background:var(--cream)"><h3>Log a dividend</h3>
+    <div class="two"><div><label for="d-s">Share</label><select id="d-s" name="share" required>${list.map(s => `<option value="${esc(s.id)}"${s.id === divFor ? ' selected' : ''}>${esc(s.sym)}</option>`).join('')}</select></div><div><label for="d-d">Paid on</label><input id="d-d" type="date" name="date" value="${today()}" required></div></div>
+    <div class="two"><div><label for="d-p">Per share (₦)</label><input id="d-p" name="per" inputmode="decimal" placeholder="e.g. 4.00"></div><div><label for="d-t">or total received (₦)</label><input id="d-t" name="amount" inputmode="decimal" placeholder="after tax"></div></div>
+    <p class="mute" style="margin-top:6px">Type the amount per share (it's multiplied by your units) or the total that landed in your account.</p>
+    <div class="gap"></div><div class="row start"><button class="pri">Save</button><button type="button" data-a="divfor" data-id="__close">Cancel</button></div></form>`;
+}
+const colorPick = sel => `<label>Colour</label><div class="pills">${PALETTE.map(c => `<label class="check" style="margin:0;gap:0"><input type="radio" name="color" value="${c}"${c === sel ? ' checked' : ''} style="position:absolute;opacity:0;width:1px;height:1px"><span class="dot" style="width:30px;height:30px;border-width:${c === sel ? 4 : 2}px;background:${c}" title="${c}"></span></label>`).join('')}</div>`;
+
+/* Mutual funds */
+function fundsView() {
+  const list = funds().map(fundCalc), a = ASSETS.funds, yr = today().slice(0, 4);
+  const value = sum(list, x => x.value), cost = sum(list, x => x.cost), pl = value - cost;
+  const ds = dists(), dsYear = sum(ds.filter(d => d.date.startsWith(yr)), d => d.amount);
+  const mgrs = [...new Set(list.map(x => x.manager))];
+  return `${pageHead('Mutual funds', 'Unit trusts', a.color, `<button class="pri" data-a="edit" data-k="fund" data-id="new">+ Add a fund</button>`)}
+  ${edit && edit.k === 'fund' && edit.id === 'new' ? fundForm(null) : ''}
+  <section class="hero" style="background:${a.color}">
+    <div><span class="lbl" style="color:var(--ink)">Funds value today</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
+    <div class="stats">${stat('Paid', N(cost), E(cost))}${stat('Gain or loss', NS(pl), cost ? P(pl / cost * 100) : '', pc(pl))}${stat('Payouts ' + yr, N(dsYear), E(dsYear))}</div>
+  </section>
+  ${list.length ? `<div class="grid2"><section class="card"><h2>Fund mix</h2><p class="mute">Share of the funds' value</p>${chart('ch-fmix', 'donut', { label: 'Value of each fund', center: ['Funds', Nk(value)], items: list.map(x => ({ label: x.name, value: x.value, color: x.color || a.color })), tip: it => E(it.value) }, 'donut')}</section>
+  <section class="card"><h2>Paid vs worth today</h2><p class="mute">Back row is what you paid, front row is today's value</p>${chart('ch-fu', 'bars', { label: 'Cost and value of each fund', labels: list.map(x => x.name.replace(/ Fund$/, '')), series: [{ name: 'Paid', color: '#E8E2D4', values: list.map(x => x.cost) }, { name: 'Worth today', color: a.color, colors: list.map(x => x.color || a.color), values: list.map(x => x.value) }], tip: i => [`${P(list[i].plp)} · ${NS(list[i].pl)}`, E(list[i].value)] })}</section></div>` : ''}
+  ${mgrs.length ? `<section class="sec"><h2>By fund company</h2><div class="grid3">${mgrs.map(m => { const l = list.filter(x => x.manager === m), v = sum(l, x => x.value); return `<div class="card flat"><div class="row start">${provLogo(m, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(prov(m).name)}</h3><p class="mute">${l.length} fund${l.length === 1 ? '' : 's'}</p></div></div><div class="kv"><div><small>Value</small><b class="num">${N(v)}</b><small>${E(v)}</small></div><div><small>Payouts ${yr}</small><b class="num">${N(sum(ds.filter(d => l.some(x => x.id === d.fund) && d.date.startsWith(yr)), d => d.amount))}</b></div></div></div>`; }).join('')}</div></section>` : ''}
+  <section class="sec"><h2>Your funds</h2><div class="grid3">
+    ${list.map(x => edit && edit.k === 'fund' && edit.id === x.id ? fundForm(x) : fundCard(x, ds)).join('') || '<div class="card flat"><p class="empty">No funds yet. Tap + Add a fund.</p></div>'}
+  </div></section>
+  <section class="card"><div class="sechead"><div><h2>Payouts received</h2><p class="mute">Interest or dividends paid out by your funds (not reinvested)</p></div>${list.length ? `<button data-a="distfor" data-id="">+ Log a payout</button>` : ''}</div>
+    ${divFor !== null && page === 'funds' ? distForm() : ''}
+    <div class="list">${ds.slice(0, 30).map(d => { const f = get(d.fund) || { name: '?' }; return `<div class="item row"><div style="min-width:0"><b class="ellip" style="display:block">${esc(f.name)}</b><span class="mute">${fd(d.date)}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this payout">✕</button></div></div>`; }).join('') || '<p class="empty">No payouts logged yet.</p>'}</div>
+  </section>`;
+}
+function fundCard(x, ds) {
+  const paid = sum(ds.filter(d => d.fund === x.id), d => d.amount);
+  return `<article class="card" style="border-top:10px solid ${esc(x.color || ASSETS.funds.color)}">
+    <div class="row"><div style="min-width:0"><h3>${esc(x.name)}</h3><p class="mute">${esc(x.type || 'Fund')}</p></div><button class="link" data-a="edit" data-k="fund" data-id="${esc(x.id)}">Edit</button></div>
+    <div style="margin-top:8px">${provChip(x.manager)}</div>
+    <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div><small>Unit price</small><b class="num">${N2(x.px)}</b><small>${x.pxDate ? fds(x.pxDate) : ''}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div>${paid ? `<div><small>Payouts</small><b class="num">${N(paid)}</b></div>` : ''}</div>
+    ${priceFor === x.id ? priceForm(x, 'fund') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">Update price</button><button class="small" data-a="distfor" data-id="${esc(x.id)}">Log payout</button></div>`}
+  </article>`;
+}
+function fundForm(x) {
+  const s = x || { name: '', manager: '', type: 'Money market', qty: '', avg: '', px: '', color: PALETTE[(funds().length + 2) % PALETTE.length] };
+  return `<form class="card" data-f="fund" data-id="${esc(x ? x.id : '')}" style="grid-column:1/-1"><h2>${x ? 'Edit fund' : 'Add a fund'}</h2>
+    <label for="g-n">Fund name</label><input id="g-n" name="name" required value="${esc(s.name)}" placeholder="e.g. ARM Money Market Fund" autocomplete="off">
+    <div class="two"><div><label for="g-m">Fund company</label><select id="g-m" name="manager">${provOpts(s.manager, ['fund', 'bank'])}</select></div><div><label for="g-t">Type</label><select id="g-t" name="type">${['Money market', 'Fixed income', 'Equity', 'Balanced', 'Dollar fund', 'Other'].map(t => `<option${t === s.type ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>
+    <div class="three"><div><label for="g-q">Units</label><input id="g-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="g-a">Average paid per unit (₦)</label><input id="g-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="g-p">Unit price now (₦)</label><input id="g-p" name="px" inputmode="decimal" required value="${s.px}"></div></div>
+    <p class="mute" style="margin-top:6px">Money market funds usually stay at ₦1 or ₦100 a unit and grow by adding units: update the units when your statement comes.</p>
+    ${colorPick(s.color)}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete fund</button>` : ''}</div>
+  </form>`;
+}
+function distForm() {
+  return `<form data-f="dist" class="card flat" style="margin:12px 0;background:var(--cream)"><h3>Log a payout</h3>
+    <div class="two"><div><label for="p-f">Fund</label><select id="p-f" name="fund" required>${funds().map(f => `<option value="${esc(f.id)}"${f.id === divFor ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div><div><label for="p-d">Paid on</label><input id="p-d" type="date" name="date" value="${today()}" required></div></div>
+    <label for="p-a">Amount received (₦)</label><input id="p-a" name="amount" inputmode="decimal" required>
+    <div class="gap"></div><div class="row start"><button class="pri">Save</button><button type="button" data-a="divfor" data-id="__close">Cancel</button></div></form>`;
+}
+
+/* FGN savings bonds */
+function bondsView() {
+  const list = bonds().map(bondCalc), a = ASSETS.bonds, live_ = list.filter(x => !x.matured);
+  const value = sum(live_, x => x.face), paid = sum(list, x => x.paid), rem = sum(live_, x => x.rem);
+  const start = ymOf(today()), months = monthsFrom(start, 12);
+  return `${pageHead('Savings bonds', 'FGN savings bonds', a.color, `<button class="pri" data-a="edit" data-k="bond" data-id="new">+ Add a bond</button>`)}
+  ${edit && edit.k === 'bond' && edit.id === 'new' ? bondForm(null) : ''}
+  <section class="hero" style="background:${a.color};color:#fff">
+    <div><span class="lbl" style="color:#fff">Invested in bonds</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
+    <div class="stats" style="color:var(--ink)">${stat('Coupons received', N(paid), E(paid))}${stat('Coupons to come', N(rem), E(rem))}${stat('Next coupon', live_.length && live_.some(x => x.next) ? fds(live_.filter(x => x.next).map(x => x.next.date).sort()[0]) : '–', '')}</div>
+  </section>
+  ${live_.length ? `<section class="card"><h2>Coupons in the next 12 months</h2><p class="mute">Each bond pays every 3 months from its issue date</p>${chart('ch-cpn', 'bars', { label: 'Coupon payments per month', labels: months.map(monthLabel), series: live_.map(b => ({ name: b.name, color: b.color || a.color, values: months.map(m => sum(b.cs.filter(c => ymOf(c.date) === m && c.date >= today()), c => c.amt)) })), hideZero: true }, 'tall')}</section>` : ''}
+  <section class="sec">${list.map(b => edit && edit.k === 'bond' && edit.id === b.id ? bondForm(b) : bondCard(b)).join('') || '<div class="card flat"><p class="empty">No bonds yet. Tap + Add a bond.</p></div>'}</section>`;
+}
+function bondCard(b) {
+  const c = b.color || ASSETS.bonds.color, n = b.cs.length;
+  return `<article class="card" style="--c:${esc(c)}">
+    <div class="row"><div class="row start" style="min-width:0">${provLogo(b.provider, 'lg')}<div style="min-width:0"><h3>${esc(b.name)}</h3><p class="mute num">${b.rate}% a year · ${b.years} years · ${fd(b.issue)} to ${fd(b.end)}</p></div></div><div class="row">${b.matured ? '<span class="pill done">Matured</span>' : ''}<button class="link" data-a="edit" data-k="bond" data-id="${esc(b.id)}">Edit</button></div></div>
+    <div class="kv"><div><small>Invested</small><b class="num">${N(b.face)}</b><small>${E(b.face)}</small></div><div><small>Each coupon</small><b class="num">${N(b.each)}</b><small>${E(b.each)}</small></div><div><small>Total interest</small><b class="num">${N(b.total)}</b><small>${n} coupons</small></div><div style="background:${ASSETS.bonds.soft}"><small>Received</small><b class="num">${N(b.paid)}</b><small>${b.cs.filter(x => x.got).length} of ${n}</small></div><div><small>To come</small><b class="num">${N(b.rem)}</b><small>${E(b.rem)}</small></div></div>
+    <div class="bar" style="--c:${esc(c)}"><i style="width:${Math.round(b.paid / (b.total || 1) * 100)}%"></i></div>
+    <p class="lbl" style="margin-top:14px">Coupons · tap to tick when it lands</p>
+    <div class="coupons">${b.cs.map(x => `<button class="coupon ${x.state}" ${x.got ? `style="background:${esc(c)};color:${lum(c) < .55 ? '#fff' : '#13161F'}"` : ''} data-a="coupon" data-id="${esc(b.id)}" data-i="${x.i}" aria-pressed="${x.got}" aria-label="Coupon ${x.i}, ${fd(x.date)}, ${N(x.amt)}${x.got ? ', received' : x.past ? ', due' : ''}"><b>${x.got ? '✓ ' : ''}${fds(x.date)}</b>${x.date.slice(0, 4)}${x.last ? ' · + capital' : ''}</button>`).join('')}</div>
+  </article>`;
+}
+function bondForm(x) {
+  const s = x || { name: '', provider: '', face: '', rate: '', years: 2, issue: today(), color: PALETTE[(bonds().length + 3) % PALETTE.length] };
+  return `<form class="card" data-f="bond" data-id="${esc(x ? x.id : '')}"><h2>${x ? 'Edit bond' : 'Add a savings bond'}</h2>
+    <label for="b-n">Name</label><input id="b-n" name="name" required value="${esc(s.name)}" placeholder="e.g. FGN Savings Bond Mar 2028" autocomplete="off">
+    <div class="two"><div><label for="b-p">Bought through</label><select id="b-p" name="provider">${provOpts(s.provider)}</select></div><div><label for="b-f">Amount invested (₦)</label><input id="b-f" name="face" inputmode="decimal" required value="${s.face}"></div></div>
+    <div class="three"><div><label for="b-r">Coupon rate (% a year)</label><input id="b-r" name="rate" inputmode="decimal" required value="${s.rate}"></div><div><label for="b-y">Term</label><select id="b-y" name="years">${[2, 3].map(y => `<option value="${y}"${+s.years === y ? ' selected' : ''}>${y} years</option>`).join('')}</select></div><div><label for="b-i">Settlement date</label><input id="b-i" type="date" name="issue" required value="${esc(s.issue)}"></div></div>
+    <p class="mute" style="margin-top:6px">Coupons are worked out every 3 months from the settlement date: amount × rate ÷ 4.</p>
+    ${x ? '' : '<label class="check"><input type="checkbox" name="pastgot" checked>Mark coupons before today as received</label>'}
+    ${colorPick(s.color)}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete bond</button>` : ''}</div>
+  </form>`;
+}
+
+/* Treasury bills and commercial papers (both bought at a discount) */
+function discView(k) {
+  const a = ASSETS[k], isCP = k === 'cps', all = (isCP ? cps() : bills()).map(discCalc);
+  const on = all.filter(x => !x.matured), done = all.filter(x => x.matured).sort((p, q) => q.mat.localeCompare(p.mat));
+  const value = sum(on, x => x.value), face = sum(on, x => x.face), earned = sum(on, x => x.earned), yr = today().slice(0, 4);
+  const doneYear = sum(done.filter(x => x.mat.startsWith(yr)), x => x.disc);
+  const months = monthsFrom(ymOf(today()), 12);
+  const one = isCP ? 'commercial paper' : 'treasury bill';
+  return `${pageHead(a.name, isCP ? 'Company notes' : 'FGN treasury bills', a.color, `<button class="pri" data-a="edit" data-k="${k}" data-id="new">+ Add a ${isCP ? 'CP' : 'T-bill'}</button>`)}
+  ${edit && edit.k === k && edit.id === 'new' ? discForm(k, null) : ''}
+  <section class="hero" style="background:${a.color}">
+    <div><span class="lbl" style="color:var(--ink)">Worth today</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
+    <div class="stats">${stat('Paid back at maturity', N(face), E(face))}${stat('Interest built up', N(earned), E(earned))}${stat('Interest paid ' + yr, N(doneYear), E(doneYear))}</div>
+  </section>
+  ${on.length ? `<section class="card"><h2>Maturity ladder</h2><p class="mute">Money coming back each month over the next year</p>${chart('ch-' + k, 'bars', { label: 'Amount maturing per month', labels: months.map(monthLabel), series: on.map(x => ({ name: x.name, color: x.color || a.color, values: months.map(m => ymOf(x.mat) === m ? x.face : 0) })), hideZero: true }, 'tall')}</section>` : ''}
+  <section class="sec"><h2>Running</h2><div class="grid3">${on.map(x => edit && edit.k === k && edit.id === x.id ? discForm(k, x) : discCard(k, x)).join('') || `<div class="card flat"><p class="empty">No ${one}s running. Tap + Add.</p></div>`}</div></section>
+  ${done.length ? `<section class="sec"><h2>Matured</h2><div class="grid3">${done.map(x => edit && edit.k === k && edit.id === x.id ? discForm(k, x) : discCard(k, x)).join('')}</div></section>` : ''}`;
+}
+function discCard(k, x) {
+  const c = x.color || ASSETS[k].color, isCP = k === 'cps';
+  return `<article class="card" style="border-top:10px solid ${esc(c)}">
+    <div class="row"><div class="row start" style="min-width:0">${provLogo(isCP ? x.issuer : x.provider, 'lg')}<div style="min-width:0"><h3>${esc(x.name)}</h3><p class="mute num">${x.rate}% discount · ${x.days} days${isCP && x.provider ? ' · via ' + esc(prov(x.provider).name) : ''}</p></div></div><button class="link" data-a="edit" data-k="${k}" data-id="${esc(x.id)}">Edit</button></div>
+    <div class="kv"><div><small>Paid</small><b class="num">${N(x.cost)}</b><small>${fds(x.issue)}</small></div><div><small>Back at maturity</small><b class="num">${N(x.face)}</b><small>${fd(x.mat)}</small></div><div style="background:${ASSETS[k].soft}"><small>Interest</small><b class="num">${N(x.disc)}</b><small>${x.yld.toFixed(1)}% true yield</small></div><div><small>${x.matured ? 'Status' : 'Days left'}</small><b class="num">${x.matured ? 'Paid out' : x.left}</b><small>${x.matured ? E(x.disc) + ' earned' : E(x.value) + ' now'}</small></div></div>
+    <div class="bar" style="--c:${esc(c)}"><i style="width:${Math.round(x.prog * 100)}%"></i></div>
+    ${x.matured ? `<div class="row start" style="margin-top:12px"><button class="small" data-a="roll" data-k="${k}" data-id="${esc(x.id)}">Roll over</button><button class="small link bad" data-a="del" data-id="${esc(x.id)}">Remove</button></div>` : ''}
+  </article>`;
+}
+function discForm(k, x) {
+  const isCP = k === 'cps', n = (isCP ? cps() : bills()).length;
+  const s = x || { name: '', provider: '', issuer: '', face: '', rate: '', days: isCP ? 270 : 364, issue: today(), color: PALETTE[(n + (isCP ? 4 : 1)) % PALETTE.length] };
+  return `<form class="card" data-f="disc" data-k="${k}" data-id="${esc(x && !x._roll ? x.id : '')}" style="grid-column:1/-1"><h2>${x && !x._roll ? 'Edit' : x ? 'Roll over' : 'Add'} ${isCP ? 'commercial paper' : 'treasury bill'}</h2>
+    <label for="t-n">Name</label><input id="t-n" name="name" required value="${esc(s.name)}" placeholder="${isCP ? 'e.g. Dangote Cement CP Series 12' : 'e.g. 364-day T-bill'}" autocomplete="off">
+    <div class="two">${isCP ? `<div><label for="t-is">Issuer</label><select id="t-is" name="issuer">${provOpts(s.issuer, ['issuer'])}</select></div>` : ''}<div><label for="t-p">Bought through</label><select id="t-p" name="provider">${provOpts(s.provider)}</select></div>${isCP ? '' : '<div></div>'}</div>
+    <div class="two"><div><label for="t-f">Face value, paid back at maturity (₦)</label><input id="t-f" name="face" inputmode="decimal" required value="${s.face}"></div><div><label for="t-r">Discount rate (%)</label><input id="t-r" name="rate" inputmode="decimal" required value="${s.rate}"></div></div>
+    <label>Tenor</label><div class="pills">${(isCP ? [90, 180, 270] : [91, 182, 364]).map(d => `<button type="button" data-a="tenor" data-id="${d}" class="${+s.days === d ? 'on' : ''}">${d} days</button>`).join('')}<input name="days" aria-label="Days, your own number" inputmode="numeric" style="width:96px" value="${s.days}"></div>
+    <label for="t-i">Settlement date</label><input id="t-i" type="date" name="issue" required value="${esc(s.issue)}">
+    <p class="mute" style="margin-top:6px">You pay face value minus face × rate × days ÷ 365, and get the face value back at maturity.</p>
+    ${colorPick(s.color)}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x && !x._roll ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete</button>` : ''}</div>
+  </form>`;
+}
+
+/* Settings */
+function settingsView() {
+  const s = S(), list = provs();
+  return `${pageHead('Settings', 'Naira', '#13161F')}
+  <div class="grid2">
+  <form class="card" data-f="rate"><h2>Euro exchange rate</h2><p class="mute">Used for every euro figure in the app.</p>
+    <label for="r-r">Naira per €1</label><input id="r-r" name="rate" inputmode="decimal" value="${s.rate}" required>
+    <p class="mute" style="margin-top:6px">${s.rateDate ? 'Last set ' + fd(s.rateDate) + (s.rateSrc ? ' from ' + esc(s.rateSrc) : '') : 'Not checked yet.'}</p>
+    <label class="check"><input type="checkbox" name="rateAuto"${s.rateAuto ? ' checked' : ''}>Update it once a day when online</label>
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="fetchrate">Get today's rate</button></div>
+    <p class="foot" style="margin-top:8px">Daily reference rate from <a href="https://www.exchangerate-api.com" target="_blank" rel="noopener">ExchangeRate-API</a>. Your bank's rate will differ a little.</p>
+  </form>
+  <section class="card"><h2>Account and sync</h2>${SYNC ? `<p class="mute" style="margin-top:4px">Status: ${{ idle: 'synced', syncing: 'syncing…', offline: 'offline, will sync later', error: 'sync problem, will retry' }[syncState]}</p>` : ''}
+    ${SYNC ? `<p style="margin-top:6px">Signed in as <b>${esc(user?.email || '')}</b>, the same login as Pots. Changes sync to your other devices.</p><div class="gap"></div><button data-a="signout">Sign out</button>` : '<p class="mute">Sync is not set up, so data stays on this device.</p>'}
+    <h3 style="margin-top:18px">Backup</h3><p class="mute">Download everything as a file, or restore one.</p>
+    <div class="row start wrap" style="margin-top:8px"><button data-a="backup">Download backup</button><label class="filebtn" style="border:2px solid var(--ink);border-radius:999px;min-height:44px;padding:0 16px;font-weight:700;margin:0">Restore<input type="file" accept="application/json,.json" id="restore"></label></div>
+    <h3 style="margin-top:18px">Sample portfolio</h3>
+    <div class="row start wrap" style="margin-top:8px"><button data-a="sample">Load sample</button><button class="link bad" data-a="unsample">Remove sample data</button></div>
+  </section>
+  </div>
+  <section class="sec"><div class="sechead"><div><h2>Providers</h2><p class="mute">Stockbrokers, fund managers, issuers and banks. Add a logo by uploading a picture or typing their website.</p></div><button class="pri" data-a="edit" data-k="prov" data-id="new">+ Add provider</button></div>
+    ${edit && edit.k === 'prov' && edit.id === 'new' ? provForm(null) : ''}
+    <div class="grid3">${list.map(p => edit && edit.k === 'prov' && edit.id === p.id ? provForm(p) : `<div class="card flat"><div class="row"><div class="row start" style="min-width:0">${logo(p.name, provPic(p), p.color, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(p.name)}</h3><p class="mute">${esc(PROV_TYPES[p.type] || '')}</p></div></div><button class="link" data-a="edit" data-k="prov" data-id="${esc(p.id)}">Edit</button></div></div>`).join('') || '<div class="card flat"><p class="empty">No providers yet.</p></div>'}</div>
+  </section>
+  <section class="card flat"><h2>Prices</h2><p style="margin-top:6px">Share and fund prices are typed in by you (Update price on each holding) and keep their date. Automatic NGX prices are possible later with a free ngnmarket.com key and a small server job; fund prices are only published weekly by the SEC.</p></section>`;
+}
+let provDraftLogo = null;
+function provForm(p) {
+  const s = p || { name: '', type: 'broker', site: '', color: PALETTE[provs().length % PALETTE.length] };
+  const pic = provDraftLogo ?? s.logo ?? '';
+  return `<form class="card" data-f="prov" data-id="${esc(p ? p.id : '')}" style="grid-column:1/-1"><h2>${p ? 'Edit ' + esc(p.name) : 'Add a provider'}</h2>
+    <div class="two"><div><label for="v-n">Name</label><input id="v-n" name="name" required value="${esc(s.name)}" placeholder="e.g. Meristem Securities" autocomplete="off"></div><div><label for="v-t">Type</label><select id="v-t" name="type">${Object.entries(PROV_TYPES).map(([k, n]) => `<option value="${k}"${k === s.type ? ' selected' : ''}>${n}</option>`).join('')}</select></div></div>
+    <label>Logo</label><div class="row start wrap">${logo(s.name || '?', pic || (s.site ? siteIcon(s.site) : ''), s.color, 'lg')}<label class="filebtn link" style="text-decoration:underline;font-weight:600;margin:0">Upload picture<input type="file" accept="image/*" id="provlogo"></label>${pic ? '<button type="button" class="link bad" data-a="provlogodel">Remove picture</button>' : ''}</div>
+    <label for="v-s">or their website</label><input id="v-s" name="site" value="${esc(s.site || '')}" placeholder="e.g. meristemng.com" autocomplete="off">
+    <input type="hidden" name="logo" value="${esc(pic)}">
+    ${colorPick(s.color)}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${p ? `<button type="button" class="link bad" data-a="del" data-id="${esc(p.id)}">Delete provider</button>` : ''}</div>
+  </form>`;
+}
+
+/* ---------- sample portfolio (from the mock-up) ---------- */
+function loadSample() {
+  const P = (key, name, type, color) => { put(KINDS.prov, 'ng-p-' + key, { name, type, color, sample: true }); return 'ng-p-' + key; };
+  const ms = P('ms', 'Meristem Securities', 'broker', '#FF7EB6'), si = P('si', 'Stanbic IBTC Stockbrokers', 'broker', '#36C5F0'), cs = P('cs', 'CardinalStone', 'broker', '#FF9F1C');
+  const arm = P('arm', 'ARM Investment Managers', 'fund', '#C6F432'), sa = P('sa', 'Stanbic IBTC Asset Management', 'fund', '#36C5F0'), uc = P('uc', 'United Capital Asset Management', 'fund', '#FF7EB6');
+  const dmo = P('dmo', 'Debt Management Office', 'issuer', '#3D7BFF'), cbn = P('cbn', 'Central Bank of Nigeria', 'issuer', '#00B3A4');
+  const dc = P('dc', 'Dangote Cement', 'issuer', '#FF6B35'), mtn = P('mtn', 'MTN Nigeria', 'issuer', '#FFD60A'), fm = P('fm', 'Flour Mills of Nigeria', 'issuer', '#7ED957');
+  const pd = isoOf(new Date(Date.now() - 2 * 864e5));
+  const sh = [['ZENITHBANK', 'Zenith Bank', ms, 4000, 36.2, 48.5, '#FF5A36'], ['GTCO', 'Guaranty Trust Holding', si, 2500, 44.8, 58.9, '#FFC23D'], ['MTNN', 'MTN Nigeria', si, 300, 248, 229.5, '#FFE14D'], ['DANGCEM', 'Dangote Cement', cs, 150, 405, 462, '#9BD94A'], ['UBA', 'United Bank for Africa', cs, 5000, 21.7, 26.4, '#36C5F0'], ['NESTLE', 'Nestlé Nigeria', ms, 25, 1180, 1045, '#FF7EB6'], ['SEPLAT', 'Seplat Energy', ms, 40, 3650, 4980, '#00B3A4']];
+  for (const [sym, name, broker, qty, avg, px, color] of sh) put(KINDS.share, 'ng-s-' + sym, { sym, name, broker, qty, avg, px, pxDate: pd, color, sample: true });
+  const dv = [['2026-03-18', 'SEPLAT', 70], ['2026-04-22', 'UBA', 2], ['2026-04-28', 'GTCO', 2.8], ['2026-05-14', 'ZENITHBANK', 4], ['2026-05-29', 'DANGCEM', 30], ['2026-06-19', 'SEPLAT', 70], ['2026-09-11', 'UBA', 1], ['2026-09-17', 'SEPLAT', 70], ['2026-10-09', 'GTCO', 1], ['2026-10-15', 'ZENITHBANK', 1], ['2026-12-12', 'SEPLAT', 70]];
+  dv.forEach(([date, sym, per], i) => { const s = sh.find(x => x[0] === sym); put(KINDS.div, 'ng-d-sample' + i, { share: 'ng-s-' + sym, date, per, amount: per * s[3], sample: true }); });
+  const fu = [['ARM Money Market Fund', arm, 'Money market', 3500, 100, 100, '#C6F432'], ['ARM Fixed Income Fund', arm, 'Fixed income', 1200, 128.4, 141.1, '#7ED957'], ['Stanbic IBTC Money Market Fund', sa, 'Money market', 250000, 1, 1, '#36C5F0'], ['Stanbic IBTC Nigerian Equity Fund', sa, 'Equity', 900, 182, 236.5, '#3D7BFF'], ['United Capital Balanced Fund', uc, 'Balanced', 2000, 64.2, 71.9, '#FF7EB6']];
+  fu.forEach(([name, manager, type, qty, avg, px, color], i) => put(KINDS.fund, 'ng-f-sample' + i, { name, manager, type, qty, avg, px, pxDate: pd, color, sample: true }));
+  for (let m = 1; m <= 11; m++) { const d = `2026-${pad(m)}-28`; put(KINDS.dist, 'ng-x-a' + m, { fund: 'ng-f-sample0', date: d, amount: 5950, sample: true }); put(KINDS.dist, 'ng-x-s' + m, { fund: 'ng-f-sample2', date: d, amount: 4250, sample: true }); if (m % 3 === 0) put(KINDS.dist, 'ng-x-f' + m, { fund: 'ng-f-sample1', date: d, amount: 3100, sample: true }); if (m % 6 === 0) put(KINDS.dist, 'ng-x-u' + m, { fund: 'ng-f-sample4', date: d, amount: 2400, sample: true }); }
+  const bo = [['FGN Savings Bond Mar 2028', 500000, 17.5, 2, '2026-03-11', '#3D7BFF'], ['FGN Savings Bond Sep 2028', 300000, 18.25, 3, '2025-09-10', '#36C5F0'], ['FGN Savings Bond Jun 2027', 200000, 16.75, 2, '2025-06-11', '#7E5BEF']];
+  bo.forEach(([name, face, rate, years, issue, color], i) => { const b = { name, provider: dmo, face, rate, years, issue, color, sample: true, got: {} }; coupons(b).forEach(c => { if (c.past) b.got[c.i] = true; }); if (i === 0) delete b.got[3]; put(KINDS.bond, 'ng-b-sample' + i, b); });
+  [['364-day T-bill', 1000000, 18.4, 364, '2026-05-07', '#FFC23D'], ['182-day T-bill', 500000, 16.9, 182, '2026-09-24', '#FF9F1C'], ['91-day T-bill', 400000, 15.6, 91, '2026-11-12', '#FFE14D'], ['91-day T-bill (Jul)', 300000, 15.2, 91, '2026-07-16', '#FFE14D']]
+    .forEach(([name, face, rate, days, issue, color], i) => put(KINDS.bill, 'ng-t-sample' + i, { name, provider: cbn, face, rate, days, issue, color, sample: true }));
+  [['Dangote Cement CP Series 12', dc, 750000, 20.5, 270, '2026-07-15', '#FF6B35'], ['MTN Nigeria CP Series 9', mtn, 500000, 19, 180, '2026-10-02', '#FFD60A'], ['Flour Mills CP Series 7', fm, 400000, 21.2, 268, '2026-06-20', '#7ED957']]
+    .forEach(([name, issuer, face, rate, days, issue, color], i) => put(KINDS.cp, 'ng-c-sample' + i, { name, issuer, provider: cs, face, rate, days, issue, color, sample: true }));
+}
+
+/* ---------- exchange rate ---------- */
+async function fetchRate(quiet) {
+  try {
+    const r = await fetch('https://open.er-api.com/v6/latest/EUR', { cache: 'no-store' });
+    const j = await r.json(); const v = j && j.rates && j.rates.NGN;
+    if (!(v > 0)) throw new Error('no rate');
+    put(KINDS.set, 'ng-settings', { ...S(), rate: Math.round(v * 100) / 100, rateDate: today(), rateSrc: 'ExchangeRate-API' });
+    if (!quiet) toast('€1 = ₦' + v.toLocaleString('en-GB', { maximumFractionDigits: 2 })); softRender();
+  } catch (e) { if (!quiet) toast('Could not get the rate. Check your connection.'); }
+}
+
+/* ---------- actions ---------- */
+function download(name, text) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }
+async function smallLogo(file) {
+  const img = await createImageBitmap(file).catch(() => null); if (!img) return '';
+  const k = Math.min(1, 160 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/png');
+}
+const go = p => { page = p; edit = null; priceFor = null; divFor = null; fresh = true; render(); window.scrollTo(0, 0); };
+const formData = f => Object.fromEntries(new FormData(f));
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-a]'); if (!b) return;
+  const a = b.dataset.a, id = b.dataset.id;
+  if (a === 'page') go(id);
+  else if (a === 'edit') { edit = { k: b.dataset.k, id }; provDraftLogo = null; priceFor = null; render(); document.querySelector('form.card[data-f]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+  else if (a === 'cancel') { edit = null; provDraftLogo = null; render(); }
+  else if (a === 'price') { priceFor = id || null; render(); if (id) $('np-' + id)?.select(); }
+  else if (a === 'divfor' || a === 'distfor') { divFor = id === '__close' ? null : id; render(); document.querySelector('form[data-f=div],form[data-f=dist]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  else if (a === 'incrange') { incomeRange = +id; fresh = true; render(); }
+  else if (a === 'coupon') {
+    const bd = get(id); if (!bd) return; const i = b.dataset.i, got = { ...(bd.got || {}) };
+    if (got[i]) delete got[i]; else got[i] = true;
+    const { id: _, ...rest } = bd; put(KINDS.bond, id, { ...rest, got }); toast(got[i] ? 'Coupon marked as received' : 'Coupon unticked'); render();
+  }
+  else if (a === 'tenor') { const f = b.closest('form'); f.days.value = id; f.querySelectorAll('[data-a=tenor]').forEach(x => x.classList.toggle('on', x === b)); }
+  else if (a === 'roll') { const x = get(id); if (!x) return; const { id: _, ...rest } = x; edit = { k: b.dataset.k, id: 'new' }; render(); const f = document.querySelector('form[data-f=disc]'); if (f) { const m = matOf(x); f.name.value = x.name; f.face.value = x.face; f.rate.value = x.rate; f.days.value = x.days; f.issue.value = m; if (f.provider) f.provider.value = x.provider || ''; if (f.issuer) f.issuer.value = x.issuer || ''; f.scrollIntoView({ block: 'start' }); } }
+  else if (a === 'del') {
+    if (!b.dataset.sure) { b.dataset.sure = 1; const t = b.textContent; b.textContent = 'Tap again to delete'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = t; } }, 3000); return; }
+    const r = recs[id];
+    if (r && r.kind === KINDS.share) for (const d of divs().filter(d => d.share === id)) del(d.id);
+    if (r && r.kind === KINDS.fund) for (const d of dists().filter(d => d.fund === id)) del(d.id);
+    del(id); edit = null; toast('Deleted'); render();
+  }
+  else if (a === 'sample') { loadSample(); fresh = true; go('home'); toast('Sample portfolio loaded'); }
+  else if (a === 'unsample') { let n = 0; for (const r of Object.values(recs)) if (!r.deleted && r.data && r.data.sample) { del(r.id); n++; } toast(n ? 'Sample data removed' : 'No sample data'); render(); }
+  else if (a === 'fetchrate') fetchRate(false);
+  else if (a === 'backup') download('naira-backup-' + today() + '.json', JSON.stringify(Object.values(recs).filter(r => !r.deleted).map(({ id, kind, data }) => ({ id, kind, data }))));
+  else if (a === 'signout') { sb.auth.signOut(); }
+  else if (a === 'loginmode') { loginMode = loginMode === 'in' ? 'up' : 'in'; loginMsg = ''; render(); }
+  else if (a === 'provlogodel') { provDraftLogo = ''; const f = b.closest('form'); const keep = formData(f); render(); const g = document.querySelector('form[data-f=prov]'); if (g) { g.name.value = keep.name; g.site.value = keep.site; } }
+});
+
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.id === 'provlogo' && t.files[0]) {
+    const f = t.closest('form'), keep = formData(f);
+    provDraftLogo = await smallLogo(t.files[0]); render();
+    const g = document.querySelector('form[data-f=prov]'); if (g) { g.name.value = keep.name; g.site.value = keep.site; g.type.value = keep.type; }
+  }
+  if (t.id === 'restore' && t.files[0]) {
+    try {
+      const rows = JSON.parse(await t.files[0].text()); let n = 0;
+      for (const r of rows) if (r && r.id && String(r.kind).startsWith('ng-')) { put(r.kind, r.id, r.data || {}); n++; }
+      toast(n + ' items restored'); render();
+    } catch { toast('That file is not a Naira backup.'); }
+  }
+  if (t.name === 'color' && t.type === 'radio') t.closest('.pills').querySelectorAll('.dot').forEach(d => d.style.borderWidth = d.previousElementSibling.checked ? '4px' : '2px');
+});
+
+document.addEventListener('submit', async e => {
+  const f = e.target.closest('form[data-f]'); if (!f) return; e.preventDefault();
+  const k = f.dataset.f, d = formData(f), id = f.dataset.id;
+  if (k === 'login') {
+    loginMsg = ''; const btn = f.querySelector('button.pri'); btn.disabled = true;
+    const { data, error } = await (loginMode === 'in' ? sb.auth.signInWithPassword({ email: d.email, password: d.password }) : sb.auth.signUp({ email: d.email, password: d.password }));
+    if (error) loginMsg = error.message; else if (loginMode === 'up' && !data.session) loginMsg = 'Check your email and tap the confirmation link, then sign in.';
+    btn.disabled = false; if (loginMsg) render(); return;
+  }
+  const old = id ? (get(id) || {}) : {}; const { id: _o, ...base } = old;
+  if (k === 'share') {
+    const rec = { ...base, sym: d.sym.trim().toUpperCase().slice(0, 16), name: d.name.trim().slice(0, 60), broker: d.broker, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color };
+    if (!base.px || base.px !== rec.px) rec.pxDate = today();
+    put(KINDS.share, id || 'ng-s-' + uid(), rec); edit = null; toast('Saved');
+  }
+  else if (k === 'fund') {
+    const rec = { ...base, name: d.name.trim().slice(0, 80), manager: d.manager, type: d.type, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color };
+    if (!base.px || base.px !== rec.px) rec.pxDate = today();
+    put(KINDS.fund, id || 'ng-f-' + uid(), rec); edit = null; toast('Saved');
+  }
+  else if (k === 'price') {
+    const x = get(id); if (!x) return; const { id: _, ...rest } = x;
+    put(f.dataset.k === 'share' ? KINDS.share : KINDS.fund, id, { ...rest, px: num(d.px), pxDate: today() }); priceFor = null; toast('Price updated');
+  }
+  else if (k === 'div') {
+    const s = get(d.share); const per = num(d.per), amount = num(d.amount) || per * (s ? s.qty : 0);
+    if (!amount) { toast('Type the amount per share or the total'); return; }
+    put(KINDS.div, 'ng-d-' + uid(), { share: d.share, date: d.date, per: per || null, amount }); divFor = null; toast('Dividend logged');
+  }
+  else if (k === 'dist') { const amount = num(d.amount); if (!amount) return; put(KINDS.dist, 'ng-x-' + uid(), { fund: d.fund, date: d.date, amount }); divFor = null; toast('Payout logged'); }
+  else if (k === 'bond') {
+    const rec = { ...base, name: d.name.trim().slice(0, 80), provider: d.provider, face: num(d.face), rate: num(d.rate), years: +d.years || 2, issue: d.issue, color: d.color || base.color, got: base.got || {} };
+    if (!id && d.pastgot) coupons(rec).forEach(c => { if (c.past) rec.got[c.i] = true; });
+    put(KINDS.bond, id || 'ng-b-' + uid(), rec); edit = null; toast('Saved');
+  }
+  else if (k === 'disc') {
+    const kk = f.dataset.k, days = Math.max(1, parseInt(d.days) || 91);
+    const rec = { ...base, name: d.name.trim().slice(0, 80), provider: d.provider || '', face: num(d.face), rate: num(d.rate), days, issue: d.issue, color: d.color || base.color };
+    if (kk === 'cps') rec.issuer = d.issuer || '';
+    put(kk === 'cps' ? KINDS.cp : KINDS.bill, id || (kk === 'cps' ? 'ng-c-' : 'ng-t-') + uid(), rec); edit = null; toast('Saved');
+  }
+  else if (k === 'prov') {
+    const rec = { ...base, name: d.name.trim().slice(0, 60), type: d.type, site: d.site.trim().slice(0, 120), logo: d.logo || '', color: d.color || base.color };
+    put(KINDS.prov, id || 'ng-p-' + uid(), rec); edit = null; provDraftLogo = null; toast('Saved');
+  }
+  else if (k === 'rate') { const v = num(d.rate); if (!(v > 0)) return; put(KINDS.set, 'ng-settings', { ...S(), rate: v, rateDate: today(), rateSrc: 'you', rateAuto: !!d.rateAuto }); toast('Rate saved'); }
+  render();
+});
+
+/* ---------- start ---------- */
+async function startSession(u) {
+  user = u; storeKey = 'naira-' + u.id; loadLocal(); render();
+  try { await pull(); } catch (e) { console.warn(e); setSync(navigator.onLine === false ? 'offline' : 'error'); }
+  render(); sync(); dailyRate();
+}
+function dailyRate() { const s = S(); if (s.rateAuto && s.rateDate !== today() && navigator.onLine !== false) fetchRate(true); }
+async function start() {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+  if (!SYNC) { loadLocal(); render(); dailyRate(); return; }
+  sb.auth.onAuthStateChange((ev, session) => {
+    const u = session?.user || null;
+    if (u && u.id !== user?.id) startSession(u);
+    else if (!u && user) { user = null; recs = {}; cursor = ''; render(); }
+  });
+  const { data } = await sb.auth.getSession();
+  if (data.session) await startSession(data.session.user); else render();
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  window.addEventListener('online', () => sync());
+  setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 60000);
+}
+start();
