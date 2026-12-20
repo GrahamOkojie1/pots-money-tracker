@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" fill="#13161F"/>
+   <path d="M256 256 L256 0 L512 0 L512 256Z" fill="#FF5A36"/><path d="M256 256 L512 256 L512 512 L256 512Z" fill="#FFC23D"/><path d="M256 256 L256 512 L0 512 L0 256Z" fill="#00B3A4"/><path d="M256 256 L0 256 L0 0 L256 0Z" fill="#3D7BFF"/>
+<g fill="none" stroke-linecap="round" stroke-linejoin="round">
+ <g stroke="#13161F" stroke-width="64">
+  <path d="M118 140 Q256 216 394 140"/><path d="M118 372 Q256 296 394 372"/>
+  <path d="M196 176 V336"/><path d="M316 176 V336"/>
+ </g>
+ <g stroke-width="40">
+  <path d="M118 140 Q256 216 394 140" stroke="#F3EFE6"/><path d="M118 372 Q256 296 394 372" stroke="#F3EFE6"/>
+  <path d="M196 176 V336" stroke="#F3EFE6"/><path d="M316 176 V336" stroke="#F3EFE6"/>
+ </g>
+</g>
+<circle cx="196" cy="176" r="27" fill="#9BD94A" stroke="#13161F" stroke-width="12"/><circle cx="316" cy="176" r="27" fill="#FF7EB6" stroke="#13161F" stroke-width="12"/><circle cx="196" cy="336" r="27" fill="#FF7EB6" stroke="#13161F" stroke-width="12"/><circle cx="316" cy="336" r="27" fill="#9BD94A" stroke="#13161F" stroke-width="12"/>
+<circle cx="256" cy="256" r="46" fill="#FFC23D" stroke="#13161F" stroke-width="12"/>
+<text x="256" y="258" text-anchor="middle" dominant-baseline="central" font-family="Inter" font-weight="900" font-size="64" fill="#13161F">₦</text></svg>

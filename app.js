@@ -189,7 +189,8 @@ async function pushDirty() {
 async function pull() {
   let changed = false;
   for (;;) {
-    let q = sb.from('et_records').select('id,kind,data,deleted,updated_at').order('updated_at', { ascending: true }).limit(1000);
+    // Records of the Naira investments app (kind ng-…) share the table but stay out of Pots.
+    let q = sb.from('et_records').select('id,kind,data,deleted,updated_at').not('kind', 'like', 'ng-%').order('updated_at', { ascending: true }).limit(1000);
     if (cursor) q = q.gt('updated_at', cursor);
     const { data, error } = await q;
     if (error) throw error;
@@ -305,6 +306,7 @@ function render() {
   app.innerHTML = `<main>${views[tab]()}</main>
   <nav class="tabs" aria-label="Sections">${[['home', 'Home'], ['pay', 'Payslip'], ['pots', 'Pots'], ['treats', 'Treats'], ['subs', 'Subs'], ['add', 'Add']].map(([k, n]) => `<button data-a="tab" data-id="${k}" class="${tab === k ? 'on' : ''}" ${tab === k ? 'aria-current="page"' : ''}>${svg(k)}${n}</button>`).join('')}</nav>`;
   if (tab === 'charts') drawCharts();
+  if (tab === 'subs' && subMode === 'hustles') drawHustleCharts();
 }
 // Re-render without stealing focus from a field the user is typing in.
 function softRender() { const a = document.activeElement; if (a && a.matches('input,select,textarea') && a.closest('main')) return; render(); }
@@ -833,8 +835,31 @@ function hustlesView() {
     <div style="font-size:14px;opacity:.92">${fmt(month * 12)} a year · ${on.length} active · ${soon.length} due soon</div>
     <div class="stats">${HUSTLES.map(h => `<div><span>${esc(h.name)}</span><b>${fmt(hustleSubs(h.id).filter(s => !s.paused).reduce((a, s) => a + monthlyCost(s), 0))}</b></div>`).join('')}</div>
   </section>
+  <section class="card">
+    <div class="charthead"><div><h2>Where the money goes</h2><div class="mute">Each hustle's share of the monthly cost</div></div></div>
+    ${month ? '<div id="ch-hustle-share" class="chartbox"></div>' : '<div class="empty">Add a side hustle subscription to see this.</div>'}
+  </section>
+  <section class="card span">
+    <div class="charthead"><div><h2>Next 12 months</h2><div class="mute">What each hustle will pay out each month, so yearly renewals don't catch you out</div></div></div>
+    ${on.length ? '<div id="ch-hustle-year" class="chartbox tall"></div>' : '<div class="empty">Add a side hustle subscription to see this.</div>'}
+  </section>
   </div>
   ${HUSTLES.map(hustleSection).join('')}`;
+}
+function drawHustleCharts() {
+  const on = subs().filter(s => hustleOf(s) && !s.paused);
+  const per = h => on.filter(s => s.hustle === h.id).reduce((a, s) => a + monthlyCost(s), 0);
+  const total = HUSTLES.reduce((a, h) => a + per(h), 0);
+  add3d('ch-hustle-share', 'donut', { label: 'Monthly cost per side hustle', center: ['A month', fmt0(total)], items: HUSTLES.map(h => ({ label: h.name, value: per(h), color: h.color })), tip: it => `${fmt(it.value * 12)} a year` });
+  const start = ymOf(today()), months = Array.from({ length: 12 }, (_, i) => addMonths(start, i));
+  const paid = (h, m) => on.filter(s => s.hustle === h.id).reduce((a, s) => a + paymentsBetween(s, m === start ? today() : m + '-01', monthEnd(m)).length * s.amt, 0);
+  add3d('ch-hustle-year', 'bars', {
+    label: 'Side hustle payments due in each of the next 12 months',
+    labels: months.map(monthShort),
+    series: HUSTLES.map(h => ({ name: h.name, color: h.color, values: months.map(m => paid(h, m)) })), hideZero: true,
+    tip: i => { const m = months[i], names = on.filter(s => paymentsBetween(s, m === start ? today() : m + '-01', monthEnd(m)).length).map(s => s.name); return names.length ? 'Due: ' + names.slice(0, 4).join(', ') + (names.length > 4 ? '…' : '') : 'Nothing due'; }
+  });
+  chartsFresh = false;
 }
 function hustleSection(h) {
   const list = hustleSubs(h.id), on = list.filter(s => !s.paused), soon = subsDueSoon(list), acct = hustleAcct(h), set = hustleSet(h.id);
@@ -842,7 +867,7 @@ function hustleSection(h) {
   const end30 = isoOf(new Date(Date.now() + 30 * 864e5));
   const next30 = on.reduce((a, s) => a + paymentsBetween(s, today(), end30).length * s.amt, 0);
   const adding = subEditing === 'new' && subNewHustle === h.id;
-  return `<div class="hustlehead" id="hustle-${h.id}">${logoFor(h.name, hustleLogo(h), h.color)}<div class="ellip" style="flex:1"><h2 style="margin:0">${esc(h.name)}</h2><div class="mute">${fmt(month)} a month · ${fmt(month * 12)} a year · ${on.length} active${list.length > on.length ? ', ' + (list.length - on.length) + ' paused' : ''}</div></div><button class="link" data-a="subedit" data-id="new" data-h="${h.id}">+ Add</button></div>
+  return `<div class="hustlehead" id="hustle-${h.id}">${logoFor(h.name, hustleLogo(h), h.color)}<div style="flex:1;min-width:0"><h2 class="ellip" style="margin:0">${esc(h.name)}</h2><div class="mute">${fmt(month)} a month · ${fmt(month * 12)} a year · ${on.length} active${list.length > on.length ? ', ' + (list.length - on.length) + ' paused' : ''}</div></div><button class="link" data-a="subedit" data-id="new" data-h="${h.id}">+ Add</button></div>
   <div class="grid">
   <section class="card hustlecard" style="border-top:4px solid ${h.color}">
     <div class="row"><div><div class="mute">Paid from</div>${acct ? acctChip(acct) : '<b>Not set yet</b>'}</div><div style="text-align:right"><div class="mute">Next 30 days</div><b>${fmt(next30)}</b></div></div>
@@ -969,104 +994,83 @@ function chartsView() {
   <div class="grid">
   <section class="card">
     <h2>Spending by category</h2><div class="mute">${esc(monthName(ym))} · ${fmt(spent)} spent</div>
-    ${catRows.length ? `<div class="chartbox donut"><canvas id="ch-cat" role="img" aria-label="Spending by category for ${esc(monthName(ym))}: ${esc(catRows.slice(0, 5).map(x => x.c.name + ' ' + fmt(x.v)).join(', '))}"></canvas></div>
+    ${catRows.length ? `<div class="chartbox donut"><div id="ch-cat" role="img" aria-label="Spending by category for ${esc(monthName(ym))}: ${esc(catRows.slice(0, 5).map(x => x.c.name + ' ' + fmt(x.v)).join(', '))}"></div></div>
     <div class="list legend">${catRows.map(x => `<div class="item row"><span class="ellip"><span class="swatch" style="background:${esc(x.c.color)}"></span>${esc(x.c.name)}</span><span class="amt">${fmt(x.v)} <span class="mute">${Math.round(pct(x.v, spent) * 100)}%</span></span></div>`).join('')}</div>`
       : '<div class="empty">No spending logged in this month yet.</div>'}
   </section>
   <section class="card">
     <h2>Budget vs actual</h2><div class="mute">${esc(monthName(ym))} · ${budgeted.length ? (overs ? overs + ' over the limit' : 'all within the limit') : ''}</div>
-    ${budgeted.length ? `<div class="chartbox" style="height:${60 + budgeted.length * 46}px"><canvas id="ch-budget" role="img" aria-label="Monthly limit against amount spent for each category"></canvas></div>
-    <div class="mute">Purple is under 80% of the limit, amber 80% or more, red over.</div>`
+    ${budgeted.length ? `<div class="chartbox tall"><div id="ch-budget" role="img" aria-label="Monthly limit against amount spent for each category"></div></div>
+    <div class="mute">Lilac columns at the back are your limits. Purple is under 80% of the limit, amber 80% or more, red over.</div>`
       : '<div class="empty">No monthly limits set. Add them in Settings.</div>'}
   </section>
   <section class="card span">
     <div class="charthead"><div><h2>Monthly spending</h2><div class="mute">${esc(monthName(months[0]))} to ${esc(monthName(ym))}</div></div>${seg([[6, '6 months'], [12, '12 months']], chartRange, 'chrange')}</div>
-    <div class="chartbox tall"><canvas id="ch-trend" role="img" aria-label="Money spent, money paid in and treats per month"></canvas></div>
+    <div class="chartbox tall"><div id="ch-trend" role="img" aria-label="Money spent, money paid in and treats per month"></div></div>
   </section>
   <section class="card span">
     <div class="charthead"><div><h2>Pot balances over time</h2><div class="mute">Balance at the end of each month, from the day you typed each pot's balance</div></div>${seg([['savings', 'Savings'], ['goal', 'Goals'], ['total', 'Total']], potsMode, 'potsmode')}</div>
-    <div class="chartbox tall"><canvas id="ch-pots" role="img" aria-label="Pot balances at the end of each month"></canvas></div>
+    <div class="chartbox tall"><div id="ch-pots" role="img" aria-label="Pot balances at the end of each month"></div></div>
   </section>
   </div>`;
 }
 
-function drawCharts() {
-  if (!window.Chart) { drawCharts.p = drawCharts.p || loadScript('vendor/chart.umd.min.js').catch(e => { drawCharts.p = null; throw e; }); drawCharts.p.then(() => { if (tab === 'charts') drawCharts(); }, () => toast('Could not load the charts. Try again with signal.')); return; }
-  destroyCharts();
-  const C = window.Chart, s = S();
-  C.defaults.font.family = 'Inter, -apple-system, system-ui, sans-serif';
-  C.defaults.color = '#5b5880';
-  C.defaults.borderColor = '#e6e3f5';
-  C.defaults.animation = chartsFresh ? { duration: 450 } : false;
-  chartsFresh = false;
-  const money = { callback: v => fmt0(v) };
-  const tip = { callbacks: { label: c => `${c.dataset.label || c.label}: ${fmt(c.parsed.y ?? c.parsed.x ?? c.parsed)}` }, padding: 10, cornerRadius: 10, backgroundColor: '#1b1840' };
-  const legend = { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, boxHeight: 8, padding: 14 } };
-  const add = (id, cfg) => { const el = $(id); if (el) charts.push(new C(el, cfg)); };
+// 3D charts (chart3d.js, our own small library): drag sideways to turn, tap for values.
+const C3D_THEME = { font: 'Inter, system-ui, sans-serif', text: '#5b5880', strong: '#1b1840', tipBg: '#1b1840' };
+function add3d(id, kind, cfg) { const el = $(id); if (el && window.Chart3D) charts.push(Chart3D[kind](el, { theme: C3D_THEME, fmt, fmtAxis: fmt0, minSpan: 10000, animate: chartsFresh, ...cfg })); }
 
-  // 1. Spending by category (doughnut)
+function drawCharts() {
+  const s = S();
+  // 1. Spending by category (3D doughnut)
   const by = spentBy(txIn(ym)), rows = Object.entries(by).map(([id, v]) => ({ c: cat(id), v })).sort((a, b) => b.v - a.v);
   const spent = rows.reduce((a, x) => a + x.v, 0);
-  add('ch-cat', {
-    type: 'doughnut',
-    data: { labels: rows.map(x => x.c.name), datasets: [{ data: rows.map(x => x.v), backgroundColor: rows.map(x => x.c.color), borderColor: '#fff', borderWidth: 2, hoverOffset: 6 }] },
-    options: { responsive: true, maintainAspectRatio: false, cutout: '64%', plugins: { legend: { display: false }, tooltip: { ...tip, callbacks: { label: c => `${c.label}: ${fmt(c.parsed)} (${Math.round(pct(c.parsed, spent) * 100)}%)` } } } },
-    plugins: [{ id: 'centre', afterDraw(ch) { const { ctx, chartArea: a } = ch; const x = (a.left + a.right) / 2, y = (a.top + a.bottom) / 2; ctx.save(); ctx.textAlign = 'center'; ctx.fillStyle = '#5b5880'; ctx.font = '500 12px Inter, system-ui'; ctx.fillText('Spent', x, y - 12); ctx.fillStyle = '#1b1840'; ctx.font = '800 20px Outfit, system-ui'; ctx.fillText(fmt0(spent), x, y + 12); ctx.restore(); } }]
-  });
+  add3d('ch-cat', 'donut', { label: `Spending by category for ${monthName(ym)}`, legend: false, center: ['Spent', fmt0(spent)], items: rows.map(x => ({ label: x.c.name, value: x.v, color: x.c.color })) });
 
-  // 2. Budget vs actual (horizontal bars)
+  // 2. Budget vs actual (3D columns: limits at the back, spending in front)
   const bud = s.cats.filter(c => c.budget > 0);
-  add('ch-budget', {
-    type: 'bar',
-    data: {
-      labels: bud.map(c => c.name),
-      datasets: [
-        { label: 'Limit', data: bud.map(c => c.budget), backgroundColor: '#ece8ff', borderColor: '#c9bffc', borderWidth: 1, borderRadius: 8, barPercentage: .9, categoryPercentage: .8 },
-        { label: 'Spent', data: bud.map(c => by[c.id] || 0), backgroundColor: bud.map(c => { const v = by[c.id] || 0; return v > c.budget ? '#c42b20' : v >= c.budget * .8 ? '#e08a00' : '#5b3df5'; }), borderRadius: 8, barPercentage: .9, categoryPercentage: .8 }
-      ]
-    },
-    options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, scales: { x: { beginAtZero: true, ticks: money }, y: { grid: { display: false } } }, plugins: { legend, tooltip: { ...tip, callbacks: { label: c => `${c.dataset.label}: ${fmt(c.parsed.x)}`, afterBody: it => { const c = bud[it[0].dataIndex], v = by[c.id] || 0; return v > c.budget ? `Over by ${fmt(v - c.budget)}` : `${fmt(c.budget - v)} left`; } } } } }
+  const spentCol = c => { const v = by[c.id] || 0; return v > c.budget ? '#c42b20' : v >= c.budget * .8 ? '#e08a00' : '#5b3df5'; };
+  add3d('ch-budget', 'bars', {
+    label: 'Monthly limit against amount spent for each category',
+    labels: bud.map(c => c.name),
+    series: [
+      { name: 'Limit', color: '#c9bffc', values: bud.map(c => c.budget) },
+      { name: 'Spent', color: '#5b3df5', colors: bud.map(spentCol), values: bud.map(c => by[c.id] || 0) }
+    ],
+    tip: i => { const c = bud[i], v = by[c.id] || 0; return v > c.budget ? `Over by ${fmt(v - c.budget)}` : `${fmt(c.budget - v)} left`; }
   });
 
-  // 3. Monthly spending trend (lines)
+  // 3. Monthly spending trend (3D ribbons)
   const months = monthsTo(ym, chartRange), labels = months.map(monthShort);
   const budgetTotal = bud.reduce((a, c) => a + c.budget, 0);
-  const line = (label, data, color, extra = {}) => ({ label, data, borderColor: color, backgroundColor: color, pointRadius: 3, pointHoverRadius: 5, pointBackgroundColor: color, borderWidth: 2.5, tension: .3, spanGaps: true, ...extra });
-  add('ch-trend', {
-    type: 'line',
-    data: {
-      labels, datasets: [
-        line('Spent', months.map(m => sumOut(txIn(m))), '#5b3df5', { fill: true, backgroundColor: 'rgba(91,61,245,.12)' }),
-        line('Paid in', months.map(paidInFor), '#0d7a4f'),
-        line('Treats', months.map(m => sumOut(txIn(m).filter(t => cat(t.cat).treat))), '#e8590c'),
-        ...(budgetTotal ? [line('Monthly limits', months.map(() => budgetTotal), '#9a93c9', { borderDash: [6, 5], pointRadius: 0, borderWidth: 1.5 })] : [])
-      ]
-    },
-    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: { beginAtZero: true, ticks: money }, x: { grid: { display: false } } }, plugins: { legend, tooltip: tip } }
+  add3d('ch-trend', 'ribbons', {
+    label: 'Money spent, money paid in and treats per month', labels,
+    series: [
+      { name: 'Paid in', color: '#0d7a4f', values: months.map(paidInFor) },
+      ...(budgetTotal ? [{ name: 'Monthly limits', color: '#9a93c9', values: months.map(() => budgetTotal) }] : []),
+      { name: 'Spent', color: '#5b3df5', values: months.map(m => sumOut(txIn(m))) },
+      { name: 'Treats', color: '#e8590c', values: months.map(m => sumOut(txIn(m).filter(t => cat(t.cat).treat))) }
+    ]
   });
 
-  // 4. Pot balances over time (lines)
+  // 4. Pot balances over time (3D ribbons, one row per pot)
   const tot = savingsTotals(), ends = months.map(monthEnd);
   let sets;
   if (potsMode === 'total') {
     const sum = list => ends.map(e => { const v = list.map(p => potBalanceAt(p, e)).filter(v => v !== null); return v.length ? v.reduce((a, b) => a + b, 0) : null; });
     const sav = sum(tot.sav), goal = sum(tot.goals), ch = ends.map(challengeAt);
     sets = [
-      line('Saved in total', ends.map((e, i) => sav[i] === null && goal[i] === null && !ch[i] ? null : (sav[i] || 0) + (goal[i] || 0) + ch[i]), '#1f9d55', { fill: true, backgroundColor: 'rgba(31,157,85,.12)' }),
-      line('Savings pots', sav, '#5b3df5'),
-      line('2027 goals', goal, '#0c7cbf'),
-      line('52-week challenge', ch, '#e08a00')
+      { name: 'Saved in total', color: '#1f9d55', values: ends.map((e, i) => sav[i] === null && goal[i] === null && !ch[i] ? null : (sav[i] || 0) + (goal[i] || 0) + ch[i]) },
+      { name: 'Savings pots', color: '#5b3df5', values: sav },
+      { name: '2027 goals', color: '#0c7cbf', values: goal },
+      { name: '52-week challenge', color: '#e08a00', values: ch }
     ];
   } else {
     const list = potsMode === 'goal' ? tot.goals : tot.sav;
-    sets = list.map(p => line(p.name, ends.map(e => potBalanceAt(p, e)), p.color));
-    if (potsMode === 'goal') for (const p of list) if (p.target) sets.push(line(p.name + ' target', ends.map(() => p.target), p.color, { borderDash: [4, 4], borderWidth: 1, pointRadius: 0, pointHoverRadius: 0 }));
+    sets = list.map(p => ({ name: p.name, color: p.color, values: ends.map(e => potBalanceAt(p, e)) }));
+    if (potsMode === 'goal') for (const p of list) if (p.target) sets.push({ name: p.name + ' target', row: p.name, flat: true, color: p.color, values: ends.map(() => p.target) });
   }
-  add('ch-pots', {
-    type: 'line',
-    data: { labels, datasets: sets },
-    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: { beginAtZero: true, ticks: money }, x: { grid: { display: false } } }, plugins: { legend: { ...legend, labels: { ...legend.labels, filter: i => !/ target$/.test(i.text) } }, tooltip: { ...tip, filter: i => i.parsed.y !== null } } }
-  });
+  add3d('ch-pots', 'ribbons', { label: 'Pot balances at the end of each month', labels, series: sets, emptyText: 'Type a pot balance under Pots to see this' });
+  chartsFresh = false;
 }
 
 /* ---------- actions ---------- */
@@ -1075,7 +1079,7 @@ function download(name, text, type) { const a = document.createElement('a'); a.h
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, id = b.dataset.id;
-  if (a === 'tab') { tab = id; editing = null; if (b.dataset.mode) subMode = b.dataset.mode; if (id === 'list' || id === 'charts') { ym = ymOf(today()); chartsFresh = true; } render(); window.scrollTo(0, 0); }
+  if (a === 'tab') { tab = id; editing = null; if (b.dataset.mode) subMode = b.dataset.mode; if (id === 'list' || id === 'charts') ym = ymOf(today()); chartsFresh = true; render(); window.scrollTo(0, 0); }
   else if (a === 'chrange') { chartRange = +id; render(); }
   else if (a === 'potsmode') { potsMode = id; render(); }
   else if (a === 'month') { ym = addMonths(ym, +id); render(); }
@@ -1097,7 +1101,7 @@ document.addEventListener('click', async e => {
     csv = null; tab = 'list'; render();
   }
   else if (a === 'cancelcsv') { csv = null; render(); }
-  else if (a === 'submode') { subMode = id; subEditing = null; subDraftLogo = null; subPreset = null; subFilter = 'all'; render(); }
+  else if (a === 'submode') { subMode = id; chartsFresh = true; subEditing = null; subDraftLogo = null; subPreset = null; subFilter = 'all'; render(); }
   else if (a === 'subedit') { subEditing = id; subDraftLogo = null; subPreset = null; if (id === 'new') subNewHustle = b.dataset.h || ''; render(); if (id === 'new') document.querySelector('[data-f=sub]')?.scrollIntoView({ block: 'start' }); }
   else if (a === 'subcancel') { subEditing = null; subDraftLogo = null; subPreset = null; render(); }
   else if (a === 'subpreset') {

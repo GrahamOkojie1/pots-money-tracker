@@ -113,7 +113,8 @@ header.top>div:first-child{min-width:0}
 /* Charts */
 .chartbox{position:relative;height:240px;margin-top:10px}
 .chartbox.tall{height:300px}
-.chartbox.donut{height:230px;max-width:300px;margin:10px auto 6px}
+.chartbox.donut{height:250px;max-width:340px;margin:10px auto 6px}
+.chartbox>.c3d{height:100%}
 .legend{margin-top:4px}
 .legend .item{padding:7px 0}
 @media (min-width:900px){.chartbox.tall{height:340px}}
