@@ -133,6 +133,10 @@ header.top>div:first-child{min-width:0}
 button.acctbtn{padding:2px 0;min-height:36px}
 button.acctbtn[aria-pressed=true] .acct{color:var(--acc)}
 .alert .logo{width:32px;height:32px;border-radius:9px;font-size:14px}
+.hustlehead{display:flex;align-items:center;gap:12px;margin:22px 0 10px;min-width:0}
+.hustlehead .mute{font-size:13px}
+.hustlehead .ellip{white-space:normal}
+.hustlecard select{width:100%}
 button.alertbtn{width:100%;border:0;text-align:left;min-height:0;cursor:pointer}
 label.filebtn{position:relative;display:inline-flex;align-items:center;margin:0;color:var(--acc);font-weight:600;font-size:15px;padding:6px 8px;min-height:36px;cursor:pointer}
 label.filebtn input{position:absolute;opacity:0;width:1px;height:1px;min-height:0}

@@ -351,7 +351,7 @@ function homeView() {
   <section class="card">
     <h2>Alerts</h2>
     ${alerts.map(({ c, v }) => `<div class="alert ${v > c.budget ? 'bad' : 'warn'}"><span class="dot"></span><div><b>${esc(c.name)}: ${v > c.budget ? 'over by ' + fmt(v - c.budget) : fmt(v) + ' of ' + fmt(c.budget)}</b><div class="mute">${Math.round(pct(v, c.budget) * 100)}% of the monthly limit used</div></div></div>`).join('')}
-    ${subsSoon.map(({ s, d, n }) => `<button class="alert ${n <= 1 ? 'warn' : 'info'} alertbtn" data-a="tab" data-id="subs">${logoFor(s.name, s.logo, s.color)}<div><b>${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div></button>`).join('')}
+    ${subsSoon.map(({ s, d, n }) => `<button class="alert ${n <= 1 ? 'warn' : 'info'} alertbtn" data-a="tab" data-id="subs" data-mode="${hustleOf(s) ? 'hustles' : 'personal'}">${logoFor(s.name, s.logo, s.color)}<div><b>${hustleOf(s) ? esc(hustleOf(s).name) + ': ' : ''}${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div></button>`).join('')}
     ${due.length ? `<div class="alert info"><span class="dot"></span><div><b>52-week challenge: ${due.length} week${due.length > 1 ? 's' : ''} to tick</b><div class="mute">${fmt(due.reduce((a, w) => a + w.amt, 0))} to put aside</div></div></div>` : ''}
     ${!lastPay || lastPay.month < cm && new Date().getDate() >= s.payday ? `<div class="alert info"><span class="dot"></span><div><b>Log this month's payslip</b><div class="mute">So your pots get their share</div></div></div>` : ''}
     ${(() => { const lb = localStorage.getItem('pots-last-backup'); return (!lb || (Date.now() - new Date(lb + 'T12:00:00')) / 864e5 > 30) && txs().length ? `<div class="alert info"><span class="dot"></span><div><b>Time for a backup</b><div class="mute">${lb ? 'Last one ' + esc(shortDate(lb)) : 'None yet'}. Settings › Download backup, once a month</div></div></div>` : ''; })()}
@@ -720,9 +720,28 @@ const ACCOUNT_SITES = { 'PTSB': 'ptsb.ie', 'PTSB savings': 'ptsb.ie', 'Monzo': '
 const siteIcon = domain => 'https://www.google.com/s2/favicons?sz=128&domain=' + encodeURIComponent(String(domain).trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
 const cleanSite = s => String(s || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
 
-let subEditing = null, subDraftLogo = null, subFilter = 'all', subPreset = null;
+// Side hustles: each subscription can belong to one (field 'hustle'); none means Personal.
+// A hustle's paying account and logo live in settings.hustles[id] so they sync.
+const HUSTLES = [
+  { id: 'clc', name: 'Closing Line Cap', color: '#1a5bbf' },
+  { id: 'kickvector', name: 'KickVector', color: '#2b8a3e' },
+  { id: 'tickwit', name: 'Tickwit', color: '#b35c00' }
+];
+const HUSTLE_PRESETS = [
+  ['Supabase', 'supabase.com', 'bills'], ['Vercel', 'vercel.com', 'bills'], ['Netlify', 'netlify.com', 'bills'], ['GitHub', 'github.com', 'bills'],
+  ['Cloudflare', 'cloudflare.com', 'bills'], ['Domain name', 'namecheap.com', 'bills'], ['Google Workspace', 'workspace.google.com', 'bills'], ['Claude', 'claude.ai', 'bills'],
+  ['ChatGPT', 'chatgpt.com', 'bills'], ['OpenAI API', 'openai.com', 'bills'], ['Canva', 'canva.com', 'bills'], ['Stripe', 'stripe.com', 'bills']
+];
+const hustleOf = s => HUSTLES.find(h => h.id === (s && s.hustle)) || null;
+const hustleSet = id => ((S().hustles || {})[id]) || {};
+const hustleLogo = h => hustleSet(h.id).logo || (hustleSet(h.id).site ? siteIcon(hustleSet(h.id).site) : '');
+const hustleAcct = h => hustleSet(h.id).account || '';
+
+let subEditing = null, subDraftLogo = null, subFilter = 'all', subPreset = null, subMode = 'personal', subNewHustle = '';
 
 const subs = () => live('sub').sort((a, b) => (a.paused - b.paused) || nextDue(a).localeCompare(nextDue(b)) || a.name.localeCompare(b.name));
+const personalSubs = () => subs().filter(s => !hustleOf(s));
+const hustleSubs = id => subs().filter(s => s.hustle === id);
 const subAccounts = () => [...new Set([...ACCOUNTS.filter(a => a !== 'Nigeria'), 'Revolut', ...(S().subAccounts || []), ...live('sub').map(x => x.account).filter(Boolean)])];
 // Payment day n cycles after the first payment date, keeping the same day of the month (31st -> 30th, 28th...).
 function dueAfter(first, cycle, n) {
@@ -750,8 +769,8 @@ const whenText = n => n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? (-n) + 
 const monthlyCost = s => Math.round(s.amt * (PER_MONTH[s.cycle] || 1));
 const subPaidId = (s, date) => 't-sub-' + s.id + '-' + date;
 // Subscriptions whose reminder window has opened (and that aren't logged as paid yet).
-function subsDueSoon() {
-  return subs().filter(s => !s.paused).map(s => ({ s, d: nextDue(s), n: daysUntil(nextDue(s)) }))
+function subsDueSoon(list = subs()) {
+  return list.filter(s => !s.paused).map(s => ({ s, d: nextDue(s), n: daysUntil(nextDue(s)) }))
     .filter(x => x.n <= (x.s.remind ?? 3) && !get(subPaidId(x.s, x.d)));
 }
 function logoFor(name, logo, color) {
@@ -761,16 +780,19 @@ function logoFor(name, logo, color) {
 const acctLogo = a => (S().acctLogos || {})[a] || (ACCOUNT_SITES[a] ? siteIcon(ACCOUNT_SITES[a]) : '');
 const acctChip = a => a ? `<span class="acct">${logoFor(a, acctLogo(a), '#495057')}${esc(a)}</span>` : '';
 
+const subSwitch = () => `<div class="seg" role="group" aria-label="Whose subscriptions">${[['personal', 'Personal'], ['hustles', 'Side hustles']].map(([k, n]) => `<button data-a="submode" data-id="${k}" class="${subMode === k ? 'on' : ''}" aria-pressed="${subMode === k}">${n}</button>`).join('')}</div>`;
 function subsView() {
-  const all = subs(), on = all.filter(s => !s.paused);
+  return `${header('Subscriptions', 'What renews, and when')}${subSwitch()}${subMode === 'hustles' ? hustlesView() : personalSubsView()}`;
+}
+function personalSubsView() {
+  const all = personalSubs(), on = all.filter(s => !s.paused);
   const month = on.reduce((a, s) => a + monthlyCost(s), 0);
   const end30 = isoOf(new Date(Date.now() + 30 * 864e5));
   const next30 = on.reduce((a, s) => a + paymentsBetween(s, today(), end30).length * s.amt, 0);
-  const soon = subsDueSoon();
+  const soon = subsDueSoon(all);
   const byAcct = {}; for (const s of on) byAcct[s.account || 'Not set'] = (byAcct[s.account || 'Not set'] || 0) + monthlyCost(s);
   const shown = subFilter === 'all' ? all : all.filter(s => (s.account || 'Not set') === subFilter);
-  return `${header('Subscriptions', 'What renews, and when')}
-  <div class="grid">
+  return `<div class="grid">
   <section class="hero" style="background:#0b6b62">
     <div style="font-size:14px;opacity:.92">Subscriptions cost you</div>
     <div class="big num">${fmt(month)}<span style="font-size:20px;font-weight:600"> a month</span></div>
@@ -782,7 +804,7 @@ function subsView() {
     ${soon.map(({ s, d, n }) => `<div class="alert ${n <= 1 ? 'warn' : 'info'}"><span class="dot"></span><div style="flex:1;min-width:0"><b>${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div><button class="small" data-a="subpaid" data-id="${esc(s.id)}">Paid</button></div>`).join('') || '<div class="alert good"><span class="dot"></span><div><b>Nothing due right now</b><div class="mute">Each subscription warns you here as many days ahead as you choose</div></div></div>'}
     <div class="gap"></div>
     <div class="mute">To get a notification on your phone, add the reminders to your Calendar. Each payment gets an alert at your chosen lead time and repeats with the subscription.</div>
-    <div class="two" style="margin-top:8px"><div><label for="rt">Alert time</label><input id="rt" type="time" value="${esc(S().remindTime || '09:00')}" data-live="remindtime"></div><div style="align-self:end"><button class="pri wide" data-a="subcal" ${on.length ? '' : 'disabled'}>Add all to Calendar</button></div></div>
+    <div class="two" style="margin-top:8px"><div><label for="rt">Alert time</label><input id="rt" type="time" value="${esc(S().remindTime || '09:00')}" data-live="remindtime"></div><div style="align-self:end"><button class="pri wide" data-a="subcal" data-id="" ${on.length ? '' : 'disabled'}>Add all to Calendar</button></div></div>
   </section>
   <section class="card">
     <h2>Paid from</h2>
@@ -794,11 +816,52 @@ function subsView() {
     </details>
   </section>
   </div>
-  <div class="row" style="margin:18px 0 10px"><h2 style="margin:0">Your subscriptions ${subFilter !== 'all' ? `<span class="mute">from ${esc(subFilter)}</span>` : ''}</h2>${subFilter !== 'all' ? '<button class="link" data-a="subfilter" data-id="all">Show all</button>' : `<button class="link" data-a="subedit" data-id="new">+ Add</button>`}</div>
+  <div class="row" style="margin:18px 0 10px"><h2 style="margin:0">Your subscriptions ${subFilter !== 'all' ? `<span class="mute">from ${esc(subFilter)}</span>` : ''}</h2>${subFilter !== 'all' ? '<button class="link" data-a="subfilter" data-id="all">Show all</button>' : `<button class="link" data-a="subedit" data-id="new" data-h="">+ Add</button>`}</div>
   <div class="grid">
-  ${subEditing === 'new' ? subEditor(null) : ''}
+  ${subEditing === 'new' && !subNewHustle ? subEditor(null) : ''}
   ${shown.map(s => subEditing === s.id ? subEditor(s) : subCard(s)).join('')}
-  ${!all.length && subEditing !== 'new' ? `<section class="card span"><div class="empty">No subscriptions yet. Tap + Add, or pick one:</div><div class="pills" style="margin-top:8px">${SUB_PRESETS.slice(0, 8).map(([n]) => `<button data-a="subpreset" data-id="${esc(n)}">${esc(n)}</button>`).join('')}</div></section>` : ''}
+  ${!all.length && !(subEditing === 'new' && !subNewHustle) ? `<section class="card span"><div class="empty">No subscriptions yet. Tap + Add, or pick one:</div><div class="pills" style="margin-top:8px">${SUB_PRESETS.slice(0, 8).map(([n]) => `<button data-a="subpreset" data-id="${esc(n)}" data-h="">${esc(n)}</button>`).join('')}</div></section>` : ''}
+  </div>`;
+}
+function hustlesView() {
+  const all = subs().filter(hustleOf), on = all.filter(s => !s.paused);
+  const month = on.reduce((a, s) => a + monthlyCost(s), 0), soon = subsDueSoon(all);
+  return `<div class="grid">
+  <section class="hero" style="background:#1b1840">
+    <div style="font-size:14px;opacity:.92">Side hustles cost you</div>
+    <div class="big num">${fmt(month)}<span style="font-size:20px;font-weight:600"> a month</span></div>
+    <div style="font-size:14px;opacity:.92">${fmt(month * 12)} a year · ${on.length} active · ${soon.length} due soon</div>
+    <div class="stats">${HUSTLES.map(h => `<div><span>${esc(h.name)}</span><b>${fmt(hustleSubs(h.id).filter(s => !s.paused).reduce((a, s) => a + monthlyCost(s), 0))}</b></div>`).join('')}</div>
+  </section>
+  </div>
+  ${HUSTLES.map(hustleSection).join('')}`;
+}
+function hustleSection(h) {
+  const list = hustleSubs(h.id), on = list.filter(s => !s.paused), soon = subsDueSoon(list), acct = hustleAcct(h), set = hustleSet(h.id);
+  const month = on.reduce((a, s) => a + monthlyCost(s), 0);
+  const end30 = isoOf(new Date(Date.now() + 30 * 864e5));
+  const next30 = on.reduce((a, s) => a + paymentsBetween(s, today(), end30).length * s.amt, 0);
+  const adding = subEditing === 'new' && subNewHustle === h.id;
+  return `<div class="hustlehead" id="hustle-${h.id}">${logoFor(h.name, hustleLogo(h), h.color)}<div class="ellip" style="flex:1"><h2 style="margin:0">${esc(h.name)}</h2><div class="mute">${fmt(month)} a month · ${fmt(month * 12)} a year · ${on.length} active${list.length > on.length ? ', ' + (list.length - on.length) + ' paused' : ''}</div></div><button class="link" data-a="subedit" data-id="new" data-h="${h.id}">+ Add</button></div>
+  <div class="grid">
+  <section class="card hustlecard" style="border-top:4px solid ${h.color}">
+    <div class="row"><div><div class="mute">Paid from</div>${acct ? acctChip(acct) : '<b>Not set yet</b>'}</div><div style="text-align:right"><div class="mute">Next 30 days</div><b>${fmt(next30)}</b></div></div>
+    <div class="gap"></div>
+    ${soon.map(({ s, d, n }) => `<div class="alert ${n <= 1 ? 'warn' : 'info'}"><span class="dot"></span><div style="flex:1;min-width:0"><b>${esc(s.name)} ${fmt(s.amt)} ${whenText(n)}</b><div class="mute">${esc(shortDate(d))}${s.account ? ' · from ' + esc(s.account) : ''}</div></div><button class="small" data-a="subpaid" data-id="${esc(s.id)}">Paid</button></div>`).join('') || `<div class="alert good"><span class="dot"></span><div><b>Nothing due for ${esc(h.name)}</b><div class="mute">${on.length ? 'Next payment ' + esc(shortDate(nextDue(on[0]))) : 'Add its subscriptions to get reminders'}</div></div></div>`}
+    <button class="wide" style="margin-top:8px" data-a="subcal" data-id="${h.id}" ${on.length ? '' : 'disabled'}>Add ${esc(h.name)} reminders to Calendar</button>
+    <details style="margin-top:6px"><summary>Logo and paying account</summary>
+      <label for="ha-${h.id}">Paid from</label>
+      <select id="ha-${h.id}" data-hustleacct="${h.id}"><option value="">Not set</option>${subAccounts().map(a => `<option${a === acct ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select>
+      <div class="mute" style="margin-top:4px">New ${esc(h.name)} subscriptions use this account. Changing it also moves the ones paid from the old account.</div>
+      <label>Logo</label>
+      <div class="row" style="justify-content:flex-start">${logoFor(h.name, hustleLogo(h), h.color)}<label class="link filebtn">Upload picture<input type="file" accept="image/*" data-hustlelogo="${h.id}"></label>${set.logo || set.site ? `<button type="button" class="link bad" data-a="hustlelogodel" data-id="${h.id}">Remove</button>` : ''}</div>
+      <form data-f="hustlesite" data-id="${h.id}" class="two" style="margin-top:6px"><input name="site" placeholder="or its website, e.g. ${esc(h.id)}.com" aria-label="${esc(h.name)} website for the logo" value="${esc(set.site || '')}" autocomplete="off"><button>Use website logo</button></form>
+      <form data-f="newacct" class="two" style="margin-top:8px"><input name="name" placeholder="Another card or account" aria-label="New account" required><button>Add account</button></form>
+    </details>
+  </section>
+  ${adding ? subEditor(null) : ''}
+  ${list.map(s => subEditing === s.id ? subEditor(s) : subCard(s)).join('')}
+  ${!list.length && !adding ? `<section class="card"><div class="empty">No ${esc(h.name)} subscriptions yet. Tap + Add, or pick one:</div><div class="pills" style="margin-top:8px">${HUSTLE_PRESETS.slice(0, 6).map(([n]) => `<button data-a="subpreset" data-id="${esc(n)}" data-h="${h.id}">${esc(n)}</button>`).join('')}</div></section>` : ''}
   </div>`;
 }
 function subCard(s) {
@@ -811,15 +874,18 @@ function subCard(s) {
   </section>`;
 }
 function subEditor(s) {
-  const x = s || { name: '', amt: 0, cycle: 'month', first: today(), account: 'Monzo', remind: 3, cat: 'bills', site: '', ...(subPreset || {}) };
+  const nh = HUSTLES.find(h => h.id === subNewHustle);
+  const x = s || { name: '', amt: 0, cycle: 'month', first: today(), account: (nh && hustleAcct(nh)) || 'Monzo', remind: 3, cat: 'bills', site: '', hustle: subNewHustle, ...(subPreset || {}) };
+  const presets = x.hustle ? HUSTLE_PRESETS : SUB_PRESETS;
   const logo = subDraftLogo ?? x.logo ?? '';
   const r = x.remind ?? 3;
   return `<form class="card span" data-f="sub" data-id="${esc(s ? s.id : '')}">
-    <h2>${s ? 'Edit ' + esc(s.name) : 'Add a subscription'}</h2>
-    ${s ? '' : `<div class="pills">${SUB_PRESETS.map(([n]) => `<button type="button" data-a="subpreset" data-id="${esc(n)}">${esc(n)}</button>`).join('')}</div>`}
+    <h2>${s ? 'Edit ' + esc(s.name) : 'Add a subscription' + (hustleOf(x) ? ' for ' + esc(hustleOf(x).name) : '')}</h2>
+    ${s ? '' : `<div class="pills">${presets.map(([n]) => `<button type="button" data-a="subpreset" data-id="${esc(n)}" data-h="${esc(x.hustle || '')}">${esc(n)}</button>`).join('')}</div>`}
     <div class="two"><div><label for="sn">Name</label><input id="sn" name="name" required value="${esc(x.name)}" autocomplete="off"></div><div><label for="sa">Amount (€)</label><input id="sa" name="amt" inputmode="decimal" required value="${x.amt ? (x.amt / 100).toFixed(2) : ''}" autocomplete="off"></div></div>
     <div class="two"><div><label for="sc">How often</label><select id="sc" name="cycle">${Object.entries(CYCLES).map(([k, [n]]) => `<option value="${k}"${k === x.cycle ? ' selected' : ''}>${n}</option>`).join('')}</select></div><div><label for="sf">A payment date (any past or next one)</label><input id="sf" type="date" name="first" required value="${esc(x.first)}"></div></div>
     <div class="two"><div><label for="sp">Paid from</label><select id="sp" name="account">${subAccounts().map(a => `<option${a === x.account ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select></div><div><label for="sk">Spending category</label><select id="sk" name="cat">${catOpts(x.cat || 'bills')}</select></div></div>
+    <label for="sh">Belongs to</label><select id="sh" name="hustle"><option value="">Personal</option>${HUSTLES.map(h => `<option value="${h.id}"${h.id === x.hustle ? ' selected' : ''}>${esc(h.name)} (side hustle)</option>`).join('')}</select>
     <label>Remind me</label>
     <div class="pills">${REMIND_CHOICES.map(n => `<button type="button" data-a="subremind" data-id="${n}" class="${n === r ? 'on' : ''}">${n === 0 ? 'On the day' : n + (n === 1 ? ' day' : ' days')}</button>`).join('')}<input name="remind" aria-label="Days before, your own number" style="width:84px" inputmode="numeric" value="${r}"></div>
     <div class="mute" style="margin-top:4px">Type any number of days before the payment.</div>
@@ -847,7 +913,7 @@ async function logoFromFile(file) {
 }
 
 // Calendar file: one repeating all-day event per subscription, with an alert at the chosen lead time.
-function subsICS(list) {
+function subsICS(list, calName = 'Subscriptions') {
   const [hh, mm] = (S().remindTime || '09:00').split(':').map(Number);
   const dt = iso => iso.replace(/-/g, '');
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
@@ -858,12 +924,12 @@ function subsICS(list) {
     const iv = { month: 1, quarter: 3, half: 6, year: 12 }[s.cycle];
     return 'FREQ=MONTHLY;INTERVAL=' + iv + (day > 28 ? ';BYMONTHDAY=' + (day === 31 ? -1 : day) : '');
   };
-  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Pots//Subscriptions//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Subscriptions'];
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Pots//Subscriptions//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:' + txt(calName)];
   for (const s of list) {
     const d = nextDue(s), end = isoOf(new Date(new Date(d + 'T12:00:00').getTime() + 864e5));
     const mins = (s.remind ?? 3) * 1440 - (hh * 60 + mm);
     lines.push('BEGIN:VEVENT', 'UID:pots-sub-' + s.id + '@pots', 'DTSTAMP:' + stamp, 'DTSTART;VALUE=DATE:' + dt(d), 'DTEND;VALUE=DATE:' + dt(end), 'RRULE:' + rule(s),
-      'SUMMARY:' + txt(s.name + ' ' + fmt(s.amt) + (s.account ? ' (' + s.account + ')' : '')),
+      'SUMMARY:' + txt((hustleOf(s) ? hustleOf(s).name + ': ' : '') + s.name + ' ' + fmt(s.amt) + (s.account ? ' (' + s.account + ')' : '')),
       'DESCRIPTION:' + txt(fmt(s.amt) + ' ' + (CYCLES[s.cycle]?.[1] || '') + (s.account ? ', paid from ' + s.account : '') + (s.notes ? '. ' + s.notes : '')),
       'TRANSP:TRANSPARENT', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + txt(s.name + ' ' + fmt(s.amt) + ' ' + (s.remind ? 'in ' + s.remind + ' day' + (s.remind > 1 ? 's' : '') : 'today')),
       'TRIGGER:' + (mins > 0 ? '-PT' + mins + 'M' : 'PT' + (-mins) + 'M'), 'END:VALARM', 'END:VEVENT');
@@ -871,8 +937,8 @@ function subsICS(list) {
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }
-async function shareCalendar(list, name) {
-  const text = subsICS(list), file = new File([text], name, { type: 'text/calendar' });
+async function shareCalendar(list, name, calName) {
+  const text = subsICS(list, calName), file = new File([text], name, { type: 'text/calendar' });
   // On iPhone the share sheet hands the file straight to Calendar; elsewhere it downloads.
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   download(name, text, 'text/calendar');
@@ -1009,7 +1075,7 @@ function download(name, text, type) { const a = document.createElement('a'); a.h
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, id = b.dataset.id;
-  if (a === 'tab') { tab = id; editing = null; if (id === 'list' || id === 'charts') { ym = ymOf(today()); chartsFresh = true; } render(); window.scrollTo(0, 0); }
+  if (a === 'tab') { tab = id; editing = null; if (b.dataset.mode) subMode = b.dataset.mode; if (id === 'list' || id === 'charts') { ym = ymOf(today()); chartsFresh = true; } render(); window.scrollTo(0, 0); }
   else if (a === 'chrange') { chartRange = +id; render(); }
   else if (a === 'potsmode') { potsMode = id; render(); }
   else if (a === 'month') { ym = addMonths(ym, +id); render(); }
@@ -1031,12 +1097,14 @@ document.addEventListener('click', async e => {
     csv = null; tab = 'list'; render();
   }
   else if (a === 'cancelcsv') { csv = null; render(); }
-  else if (a === 'subedit') { subEditing = id; subDraftLogo = null; subPreset = null; render(); if (id === 'new') document.querySelector('[data-f=sub]')?.scrollIntoView({ block: 'start' }); }
+  else if (a === 'submode') { subMode = id; subEditing = null; subDraftLogo = null; subPreset = null; subFilter = 'all'; render(); }
+  else if (a === 'subedit') { subEditing = id; subDraftLogo = null; subPreset = null; if (id === 'new') subNewHustle = b.dataset.h || ''; render(); if (id === 'new') document.querySelector('[data-f=sub]')?.scrollIntoView({ block: 'start' }); }
   else if (a === 'subcancel') { subEditing = null; subDraftLogo = null; subPreset = null; render(); }
   else if (a === 'subpreset') {
-    const [name, site, c] = SUB_PRESETS.find(x => x[0] === id) || [id, '', 'bills'];
+    const [name, site, c] = [...SUB_PRESETS, ...HUSTLE_PRESETS].find(x => x[0] === id) || [id, '', 'bills'];
     const f = document.querySelector('[data-f=sub]'), d = f ? Object.fromEntries(new FormData(f)) : {};
-    subPreset = { ...(f ? { amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes } : {}), name, site, cat: c };
+    if (!f) subNewHustle = b.dataset.h || '';
+    subPreset = { ...(f ? { amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, hustle: d.hustle || '' } : {}), name, site, cat: c };
     subDraftLogo = siteIcon(site); subEditing = 'new'; render(); $('sa')?.focus();
   }
   else if (a === 'subremind') { const f = b.closest('form'); f.remind.value = id; f.querySelectorAll('[data-a=subremind]').forEach(x => x.classList.toggle('on', x === b)); }
@@ -1045,7 +1113,7 @@ document.addEventListener('click', async e => {
     if (a === 'sublogosite' && !site) return toast('Type the website first, e.g. netflix.com');
     subDraftLogo = a === 'sublogodel' ? '' : siteIcon(site);
     const d = Object.fromEntries(new FormData(f));
-    subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site, paused: !!d.paused };
+    subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site, paused: !!d.paused, hustle: d.hustle || '' };
     if (subEditing !== 'new') { const cur = get(subEditing); if (cur) subPreset = { ...cur, ...subPreset }; }
     render();
   }
@@ -1055,7 +1123,12 @@ document.addEventListener('click', async e => {
     put('tx', subPaidId(x, d), { type: 'out', desc: sub.name, amt: sub.amt, cat: sub.cat || 'bills', date: d < today() ? d : today(), at: Date.now(), src: 'sub', sub: id });
     toast(sub.name + ' ' + fmt(sub.amt) + ' logged as spending'); render();
   }
-  else if (a === 'subcal') { await shareCalendar(subs().filter(s => !s.paused), 'subscriptions.ics'); }
+  else if (a === 'subcal') {
+    const h = HUSTLES.find(x => x.id === id);
+    if (h) await shareCalendar(hustleSubs(h.id).filter(s => !s.paused), h.id + '-subscriptions.ics', h.name + ' subscriptions');
+    else await shareCalendar(personalSubs().filter(s => !s.paused), 'subscriptions.ics');
+  }
+  else if (a === 'hustlelogodel') { const s = S(), all = { ...(s.hustles || {}) }; all[id] = { ...(all[id] || {}), logo: '', site: '' }; put('settings', 'settings', { ...s, hustles: all }); render(); }
   else if (a === 'subcalone') { const sub = get(id); if (sub) await shareCalendar([{ id, ...sub }], sub.name.replace(/[^\w]+/g, '-').toLowerCase() + '.ics'); }
   else if (a === 'subfilter') { subFilter = id; render(); }
   else if (a === 'acctlogodel') { const s = S(), l = { ...(s.acctLogos || {}) }; delete l[id]; put('settings', 'settings', { ...s, acctLogos: l }); render(); }
@@ -1093,11 +1166,19 @@ document.addEventListener('change', e => {
   });
   else if (t.id === 'sublogo' && t.files[0]) logoFromFile(t.files[0]).then(url => {
     const f = t.closest('form'), d = Object.fromEntries(new FormData(f));
-    subDraftLogo = url; subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site: d.site, paused: !!d.paused };
+    subDraftLogo = url; subPreset = { name: d.name, amt: Math.abs(cents(d.amt)), cycle: d.cycle, first: d.first, account: d.account, cat: d.cat, remind: Math.max(0, parseInt(d.remind) || 0), notes: d.notes, site: d.site, paused: !!d.paused, hustle: d.hustle || '' };
     if (subEditing !== 'new') { const cur = get(subEditing); if (cur) subPreset = { ...cur, ...subPreset }; }
     render();
   }).catch(() => toast('Could not read that picture'));
   else if (t.dataset.acctlogo && t.files[0]) logoFromFile(t.files[0]).then(url => { const s = S(); put('settings', 'settings', { ...s, acctLogos: { ...(s.acctLogos || {}), [t.dataset.acctlogo]: url } }); toast('Logo saved'); render(); }).catch(() => toast('Could not read that picture'));
+  else if (t.dataset.hustlelogo && t.files[0]) logoFromFile(t.files[0]).then(url => { const id = t.dataset.hustlelogo, s = S(), all = { ...(s.hustles || {}) }; all[id] = { ...(all[id] || {}), logo: url }; put('settings', 'settings', { ...s, hustles: all }); toast('Logo saved'); render(); }).catch(() => toast('Could not read that picture'));
+  else if (t.dataset.hustleacct) {
+    const id = t.dataset.hustleacct, h = HUSTLES.find(x => x.id === id), s = S(), all = { ...(s.hustles || {}) }, old = (all[id] || {}).account || '';
+    all[id] = { ...(all[id] || {}), account: t.value }; put('settings', 'settings', { ...s, hustles: all });
+    let n = 0;
+    if (t.value) for (const x of hustleSubs(id)) if (!x.account || x.account === old) { const { id: xid, ...data } = x; if (data.account !== t.value) { put('sub', xid, { ...data, account: t.value }); n++; } }
+    toast(h.name + (t.value ? ' paid from ' + t.value : ' paying account cleared') + (n ? '. ' + n + ' subscription' + (n > 1 ? 's' : '') + ' moved.' : '')); render();
+  }
   else if (t.id === 'rt' && t.value) { put('settings', 'settings', { ...S(), remindTime: t.value }); toast('Calendar alerts at ' + t.value + '. Add them to Calendar again to update.'); }
   else if (t.dataset.row) { csv.rows[t.dataset.row].on = t.checked; const b = document.querySelector('[data-a=import]'); if (b) b.textContent = 'Import ' + csv.rows.filter(r => r.on).length; }
   else if (t.dataset.rowcat) { const r = csv.rows[t.dataset.rowcat]; r.cat = t.value; learn(r.desc, t.value); }
@@ -1164,8 +1245,13 @@ document.addEventListener('submit', async e => {
     const amt = Math.abs(cents(d.amt)); if (!amt) return toast('Type the amount');
     const old = f.dataset.id ? get(f.dataset.id) : null, sid = f.dataset.id || 'sub-' + uid();
     const pal = PALETTE[(live('sub').length) % PALETTE.length];
-    put('sub', sid, { ...(old || { color: pal[0] }), name: d.name.trim().slice(0, 40), amt, cycle: CYCLES[d.cycle] ? d.cycle : 'month', first: d.first || today(), account: d.account, cat: d.cat, remind: Math.min(365, Math.max(0, parseInt(d.remind) || 0)), logo: d.logo || '', site: cleanSite(d.site), paused: !!d.paused, notes: (d.notes || '').trim().slice(0, 120) });
+    put('sub', sid, { ...(old || { color: pal[0] }), name: d.name.trim().slice(0, 40), amt, cycle: CYCLES[d.cycle] ? d.cycle : 'month', first: d.first || today(), account: d.account, cat: d.cat, remind: Math.min(365, Math.max(0, parseInt(d.remind) || 0)), logo: d.logo || '', site: cleanSite(d.site), paused: !!d.paused, notes: (d.notes || '').trim().slice(0, 120), hustle: HUSTLES.some(h => h.id === d.hustle) ? d.hustle : '' });
+    subMode = HUSTLES.some(h => h.id === d.hustle) ? 'hustles' : 'personal'; subNewHustle = '';
     subEditing = null; subDraftLogo = null; subPreset = null; toast(old ? 'Saved' : 'Subscription added'); render();
+  }
+  else if (k === 'hustlesite') {
+    const site = cleanSite(d.site); if (!site) return toast('Type the website first, e.g. ' + f.dataset.id + '.com');
+    const s = S(), all = { ...(s.hustles || {}) }; all[f.dataset.id] = { ...(all[f.dataset.id] || {}), site, logo: '' }; put('settings', 'settings', { ...s, hustles: all }); toast('Logo saved'); render();
   }
   else if (k === 'newacct') {
     const name = d.name.trim().slice(0, 30); if (!name) return;
