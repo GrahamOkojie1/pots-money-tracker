@@ -45,7 +45,7 @@ const ASSETS = {
 };
 const PALETTE = ['#FF5A36', '#FFC23D', '#00B3A4', '#3D7BFF', '#9BD94A', '#FF7EB6', '#36C5F0', '#FF9F1C', '#7E5BEF', '#C6F432', '#FFE14D', '#13161F'];
 const PROV_TYPES = { broker: 'Stockbroker', fund: 'Fund manager', issuer: 'Issuer', bank: 'Bank or platform' };
-const KINDS = { set: 'ng-set', prov: 'ng-prov', share: 'ng-share', div: 'ng-div', fund: 'ng-fund', dist: 'ng-dist', bond: 'ng-bond', bill: 'ng-bill', cp: 'ng-cp' };
+const KINDS = { set: 'ng-set', prov: 'ng-prov', share: 'ng-share', div: 'ng-div', fund: 'ng-fund', dist: 'ng-dist', flow: 'ng-mmtx', bond: 'ng-bond', bill: 'ng-bill', cp: 'ng-cp' };
 
 /* ---------- local store + sync (same table and login as Pots) ---------- */
 const CFG = window.POTS_CONFIG || {};
@@ -184,7 +184,56 @@ function shareCalc(s) {
   const value = s.qty * px, cost = s.qty * s.avg, pl = value - cost;
   return { ...s, typedPx: s.px, px, lv, pxAt: lv ? lv.at : s.pxDate, value, cost, pl, plp: cost ? pl / cost * 100 : 0 };
 }
-function fundCalc(s) { const value = s.qty * s.px, cost = s.qty * s.avg, pl = value - cost; return { ...s, value, cost, pl, plp: cost ? pl / cost * 100 : 0 }; }
+// Money market funds hold a naira balance, not units priced like shares. The value is rebuilt from
+// dated entries: top ups and redemptions (KINDS.flow), distributions (KINDS.dist, re = added to the
+// balance, otherwise paid to the bank), and the last value typed from the manager's app (val, valDate).
+// Between entries it grows day by day at the rate the last distribution really paid, or at the
+// estimated yield when no distribution covers a normal period yet.
+const isMM = f => f.type === 'Money market';
+const flows = () => live(KINDS.flow);
+const reinvests = f => f.reinv ?? !(f.payEvery > 0);
+// Funds saved before this model had units: units x price carries over as an opening balance.
+function mmOpening(f) {
+  if (f.open === null) return null;
+  const amount = (f.qty || 0) * (f.px || 0);
+  return amount > 0 ? { t: 'open', date: f.pxDate || today(), at: '', amount, cost: f.qty * f.avg } : null;
+}
+function mmCalc(f) {
+  const t = today(), open = mmOpening(f);
+  const rows = [...flows().filter(x => x.fund === f.id).map(x => ({ ...x, t: x.dir })), ...dists().filter(x => x.fund === f.id).map(x => ({ ...x, t: 'dist' }))]
+    .map(x => ({ ...x, at: x.at || '', inOpen: !!open && x.date < open.date }));
+  const ev = rows.filter(x => !x.inOpen && x.date <= t);
+  if (open) ev.push(open);
+  if (f.valDate) ev.push({ t: 'val', date: f.valDate, at: f.valAt || '', amount: f.val });
+  const order = (a, b) => a.date.localeCompare(b.date) || (a.t === 'open' ? -1 : b.t === 'open' ? 1 : a.at.localeCompare(b.at));
+  ev.sort(order);
+  // base = confirmed balance; growDays and periodDays = naira x days since the last checkpoint / distribution
+  let base = 0, cost = 0, last = '', start = '', typed = '', growDays = 0, periodDays = 0, real = 0;
+  const growth = () => growDays * (real || (f.yld || 0) / 100) / 365;
+  for (const e of [...ev, { t: 'end', date: t }]) {
+    if (last) { const d = Math.max(0, daysBetween(last, e.date)) * Math.max(0, base); growDays += d; periodDays += d; }
+    last = e.date; if (!start) start = e.date;
+    if (e.t === 'open') { base += e.amount; cost += e.cost; }
+    else if (e.t === 'in') { base += e.amount; cost += e.amount; }
+    else if (e.t === 'out') {
+      const v = base + growth();
+      if (e.all || v <= 0) { base = 0; cost = 0; growDays = 0; } else { cost *= Math.max(0, 1 - e.amount / v); base -= e.amount; }
+    }
+    else if (e.t === 'val') { base = e.amount; growDays = 0; typed = e.date; }
+    else if (e.t === 'dist') {
+      const days = daysBetween(start, e.date);
+      if (f.payEvery > 0 && days >= 20 && days <= f.payEvery * 46 && periodDays > 0) { const y = e.amount * 365 / periodDays; if (y < 1) real = y; }
+      // A typed value already holds the income earned up to that day, so only the rest is new.
+      base += typed ? (days > 0 ? e.amount * Math.min(1, daysBetween(typed, e.date) / days) : 0) : e.amount;
+      if (!e.re) base -= e.amount;
+      growDays = 0; periodDays = 0; start = e.date; typed = '';
+    }
+  }
+  const value = Math.max(0, base + growth()), pl = value - cost, rate_ = real * 100 || f.yld || 0;
+  return { ...f, mm: true, value, cost, pl, plp: cost ? pl / cost * 100 : 0, grown: growth(), real: real * 100, rate: rate_, open,
+    hist: [...rows, ...(open ? [open] : [])].sort((a, b) => order(b, a)), nextAmt: f.payAmt || (f.payEvery > 0 ? value * rate_ / 100 * f.payEvery / 12 : 0) };
+}
+function fundCalc(s) { if (isMM(s)) return mmCalc(s); const value = s.qty * s.px, cost = s.qty * s.avg, pl = value - cost; return { ...s, value, cost, pl, plp: cost ? pl / cost * 100 : 0 }; }
 const bondEnd = b => addMonths(b.issue, Math.round(b.years * 12));
 function coupons(b) {
   const n = Math.round(b.years * 4), amt = b.face * b.rate / 100 / 4, t = today(), out = [];
@@ -247,7 +296,7 @@ const provChip = id => id ? `<span class="chip">${provLogo(id, 'sm')}<span class
 const provOpts = (sel, types) => `<option value="">Choose…</option>${provs().filter(p => !types || types.includes(p.type)).map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}`;
 
 /* ---------- views ---------- */
-let page = 'home', edit = null, priceFor = null, divFor = null, incomeRange = 12, loginMode = 'in', loginMsg = '';
+let page = 'home', edit = null, priceFor = null, divFor = null, tx = null, histAll = {}, incomeRange = 12, loginMode = 'in', loginMsg = '';
 const PAGES = [['home', 'Overview', '#FFFFFF'], ['shares', 'Shares', ASSETS.shares.color], ['funds', 'Funds', ASSETS.funds.color], ['bonds', 'Bonds', ASSETS.bonds.color], ['bills', 'T-bills', ASSETS.bills.color], ['cps', 'CP', ASSETS.cps.color]];
 const svg = n => ({
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
@@ -329,7 +378,7 @@ function homeView() {
       <div class="list">${provRows.map(([id, v]) => `<div class="item row">${provChip(id)}<span class="num"><b>${N(v)}</b> <span class="mute">${E(v)}</span></span></div>`).join('')}</div>
     </section>
   </div>
-  <p class="foot">${SYNC ? 'Share prices are live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a> when available (about 20 minutes behind), otherwise the ones you type. Fund prices are the ones you type, with the date.' : 'Share and fund prices are the ones you type in, with the date.'} The euro figures use €1 = ₦${rate().toLocaleString('en-GB')}${S().rateDate ? ' (' + fd(S().rateDate) + ')' : ''}.</p>`;
+  <p class="foot">${SYNC ? 'Share prices are live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a> when available (about 20 minutes behind), otherwise the ones you type. Fund prices are the ones you type, with the date. Money market values are estimated between the values you type.' : 'Share and fund prices are the ones you type in, with the date.'} The euro figures use €1 = ₦${rate().toLocaleString('en-GB')}${S().rateDate ? ' (' + fd(S().rateDate) + ')' : ''}.</p>`;
 }
 // Every scheduled payout not yet ticked as received: up to 120 days overdue, and the next `days` days.
 function upcoming(days) {
@@ -338,7 +387,7 @@ function upcoming(days) {
   for (const [k, list] of [['bills', bills()], ['cps', cps()]]) for (const x of list.map(discCalc)) if (!x.got && x.mat >= back && x.mat <= end) out.push({ kind: k, id: x.id, date: x.mat, amt: x.face, what: x.name, sub: `${ASSETS[k].short} matures · ${N(x.disc)} interest`, color: x.color || ASSETS[k].color });
   const shareOf = Object.fromEntries(shares().map(x => [x.id, x]));
   for (const d of divs()) if (!divGot(d) && d.date <= end) { const sh = shareOf[d.share] || { sym: '?' }; out.push({ kind: 'div', id: d.id, date: d.date, amt: d.amount, what: sh.sym + ' dividend', sub: d.per ? N2(d.per) + ' a share' : 'Declared dividend', color: sh.color || ASSETS.shares.color }); }
-  for (const f of funds()) for (const o of fundPlan(f, back, end)) if (!o.got) out.push({ kind: 'plan', id: f.id, date: o.date, amt: o.amt, what: f.name, sub: 'Fund payout' + (o.amt ? ' (about)' : ''), color: f.color || ASSETS.funds.color });
+  for (const f of funds().map(fundCalc)) for (const o of fundPlan(f, back, end)) if (!o.got) { const amt = f.mm ? f.nextAmt : o.amt; out.push({ kind: 'plan', id: f.id, date: o.date, amt, what: f.name, sub: (f.mm ? 'Income distribution' : 'Fund payout') + (amt ? ' (about)' : '') + (f.mm && reinvests(f) ? ', stays in the fund' : ''), color: f.color || ASSETS.funds.color }); }
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 function upcomingList(up) {
@@ -413,10 +462,11 @@ const colorPick = sel => `<label>Colour</label><div class="pills">${PALETTE.map(
 const PAY_EVERY = { 1: 'month', 3: '3 months', 6: '6 months', 12: 'year' };
 function fundsView() {
   const list = funds().map(fundCalc), a = ASSETS.funds, yr = today().slice(0, 4);
+  const mm = list.filter(x => x.mm), ut = list.filter(x => !x.mm), utDs = dists().filter(d => !mm.some(x => x.id === d.fund));
   const value = sum(list, x => x.value), cost = sum(list, x => x.cost), pl = value - cost;
   const ds = dists(), dsYear = sum(ds.filter(d => d.date.startsWith(yr)), d => d.amount);
   const mgrs = [...new Set(list.map(x => x.manager))];
-  return `${pageHead('Mutual funds', 'Unit trusts', a.color, `<button class="pri" data-a="edit" data-k="fund" data-id="new">+ Add a fund</button>`)}
+  return `${pageHead('Mutual funds', 'Money market and unit trusts', a.color, `<button class="pri" data-a="edit" data-k="fund" data-id="new">+ Add a fund</button>`)}
   ${edit && edit.k === 'fund' && edit.id === 'new' ? fundForm(null) : ''}
   <section class="hero" style="background:${a.color}">
     <div><span class="lbl" style="color:var(--ink)">Funds value today</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
@@ -425,13 +475,51 @@ function fundsView() {
   ${list.length ? `<div class="grid2"><section class="card"><h2>Fund mix</h2><p class="mute">Share of the funds' value</p>${chart('ch-fmix', 'donut', { label: 'Value of each fund', center: ['Funds', Nk(value)], items: list.map(x => ({ label: x.name, value: x.value, color: x.color || a.color })), tip: it => E(it.value) }, 'donut')}</section>
   <section class="card"><h2>Paid vs worth today</h2><p class="mute">Back row is what you paid, front row is today's value</p>${chart('ch-fu', 'bars', { label: 'Cost and value of each fund', labels: list.map(x => x.name.replace(/ Fund$/, '')), series: [{ name: 'Paid', color: '#E8E2D4', values: list.map(x => x.cost) }, { name: 'Worth today', color: a.color, colors: list.map(x => x.color || a.color), values: list.map(x => x.value) }], tip: i => [`${P(list[i].plp)} · ${NS(list[i].pl)}`, E(list[i].value)] })}</section></div>` : ''}
   ${mgrs.length ? `<section class="sec"><h2>By fund company</h2><div class="grid3">${mgrs.map(m => { const l = list.filter(x => x.manager === m), v = sum(l, x => x.value); return `<div class="card flat"><div class="row start">${provLogo(m, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(prov(m).name)}</h3><p class="mute">${l.length} fund${l.length === 1 ? '' : 's'}</p></div></div><div class="kv"><div><small>Value</small><b class="num">${N(v)}</b><small>${E(v)}</small></div><div><small>Payouts ${yr}</small><b class="num">${N(sum(ds.filter(d => l.some(x => x.id === d.fund) && d.date.startsWith(yr)), d => d.amount))}</b></div></div></div>`; }).join('')}</div></section>` : ''}
-  <section class="sec"><h2>Your funds</h2><div class="grid3">
-    ${list.map(x => edit && edit.k === 'fund' && edit.id === x.id ? fundForm(x) : fundCard(x, ds)).join('') || '<div class="card flat"><p class="empty">No funds yet. Tap + Add a fund.</p></div>'}
-  </div></section>
-  <section class="card"><div class="sechead"><div><h2>Payouts received</h2><p class="mute">Interest or dividends paid out by your funds (not reinvested). Set a fund's regular payouts under Edit and they show on the payouts calendar.</p></div>${list.length ? `<button data-a="distfor" data-id="">+ Log a payout</button>` : ''}</div>
+  ${list.length ? '' : '<div class="card flat"><p class="empty">No funds yet. Tap + Add a fund.</p></div>'}
+  ${mm.length ? `<section class="sec"><h2>Money market funds</h2><p class="mute">A naira balance you can top up or redeem any time</p><div class="grid2 mmgrid">${mm.map(x => edit && edit.k === 'fund' && edit.id === x.id ? fundForm(x) : mmCard(x)).join('')}</div></section>` : ''}
+  ${ut.length ? `<section class="sec"><h2>Unit trusts</h2><p class="mute">Funds held as units with a price</p><div class="grid3">${ut.map(x => edit && edit.k === 'fund' && edit.id === x.id ? fundForm(x) : fundCard(x, ds)).join('')}</div></section>` : ''}
+  ${ut.length || utDs.length ? `<section class="card"><div class="sechead"><div><h2>Unit trust payouts</h2><p class="mute">Interest or dividends paid out by your unit trusts (not reinvested). Set a fund's regular payouts under Edit and they show on the payouts calendar.</p></div>${ut.length ? `<button data-a="distfor" data-id="">+ Log a payout</button>` : ''}</div>
     ${divFor !== null && page === 'funds' ? distForm() : ''}
-    <div class="list">${ds.slice(0, 30).map(d => { const f = get(d.fund) || { name: '?' }; return `<div class="item row"><div style="min-width:0"><b class="ellip" style="display:block">${esc(f.name)}</b><span class="mute">${fd(d.date)}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this payout">✕</button></div></div>`; }).join('') || '<p class="empty">No payouts logged yet.</p>'}</div>
-  </section>`;
+    <div class="list">${utDs.slice(0, 30).map(d => { const f = get(d.fund) || { name: '?' }; return `<div class="item row"><div style="min-width:0"><b class="ellip" style="display:block">${esc(f.name)}</b><span class="mute">${fd(d.date)}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this payout">✕</button></div></div>`; }).join('') || '<p class="empty">No payouts logged yet.</p>'}</div>
+  </section>` : ''}`;
+}
+// Income paid on 1 Oct belongs to Q3, so look two weeks back for the quarter.
+const quarterOf = iso => { const [y, m] = addDays(iso, -15).split('-').map(Number); return `Q${Math.ceil(m / 3)}-${y}`; };
+function mmRow(x, h) {
+  const name = h.t === 'open' ? 'Opening balance' : h.t === 'in' ? h.note || 'Top up' : h.t === 'out' ? h.note || 'Redemption' : (x.payEvery === 3 ? quarterOf(h.date) + ' income distribution' : 'Income distribution');
+  const sub = h.t === 'open' ? 'carried over from your units' : h.t === 'dist' ? (h.re ? 'added to the balance' : 'paid to your bank') : h.t === 'out' && h.all ? 'emptied the fund' : '';
+  return `<div class="item row"><div style="min-width:0"><b style="display:block">${esc(name)}</b><span class="mute">${fd(h.date)}${sub ? ' · ' + sub : ''}${h.inOpen ? ' · already in the opening balance' : ''}</span></div><div class="row" style="flex:none"><b class="num ${h.t === 'out' ? 'bad' : h.t === 'dist' ? 'good' : ''}">${h.t === 'out' ? '−' : h.t === 'open' ? '' : '+'}${N2(h.amount)}</b>${h.t === 'open' ? `<button class="link bad" data-a="delopen" data-id="${esc(x.id)}" aria-label="Remove the opening balance">✕</button>` : `<button class="link" data-a="tx" data-t="${h.t}" data-id="${esc(x.id)}" data-tx="${esc(h.id)}" aria-label="Edit ${esc(name)}, ${fd(h.date)}">Edit</button>`}</div></div>`;
+}
+function mmCard(x) {
+  const nx = fundPlan(x, addDays(today(), -120), addDays(today(), 800)).find(o => !o.got), col = esc(x.color || ASSETS.funds.color), all = histAll[x.id], id = esc(x.id);
+  const act = (t, label, cls = '') => `<button class="small ${cls}" data-a="tx" data-t="${t}" data-id="${id}">${label}</button>`;
+  const how = [x.valDate ? `Last value you typed: ${N2(x.val)} on ${fd(x.valDate)}.` : '', x.grown >= .01 ? `Includes about ${N2(x.grown)} earned since the last entry, at ${x.real ? `the ${x.real.toFixed(1)}% a year your last distribution really paid` : `the estimated ${x.rate}% a year`}.` : ''].filter(Boolean).join(' ');
+  return `<article class="card" style="border-top:10px solid ${col}">
+    <div class="row"><div style="min-width:0"><h3>${esc(x.name)}</h3><p class="mute">Money market</p></div><button class="link" data-a="edit" data-k="fund" data-id="${id}">Edit</button></div>
+    <div class="row start wrap" style="margin-top:8px">${provChip(x.manager)}${x.yld ? `<span class="pill yld num">Estimated yield ${x.yld}%</span>` : ''}</div>
+    <div style="margin-top:14px"><span class="lbl">Current value</span><div class="mmval num">${N2(x.value)}</div><div class="mute num">≈ ${E(x.value)}</div></div>
+    ${how ? `<p class="mute num" style="margin-top:6px">${how}</p>` : ''}
+    <div class="kv"><div><small>You put in</small><b class="num">${N(x.cost)}</b></div><div><small>Growth</small><b class="num ${pc(x.pl)}">${NS(x.pl)}</b><small class="num">${x.cost ? P(x.plp) : ''}</small></div><div><small>Distributions</small><b class="num">${N(sum(x.hist.filter(h => h.t === 'dist'), h => h.amount))}</b></div></div>
+    <div class="row start wrap" style="margin-top:12px">${act('in', 'Top up', 'pri')}${act('out', 'Redeem')}${act('dist', 'Add distribution')}${act('val', 'Update value')}</div>
+    ${tx && tx.fund === x.id ? txForm(x) : ''}
+    ${nx ? `<div class="alert soonbar"><span class="dot" style="background:${col}"></span><div>Distributes every ${PAY_EVERY[x.payEvery] || x.payEvery + ' months'}. Next: <b>${fd(nx.date)}</b>${x.nextAmt ? ', about <b class="num">' + N(x.nextAmt) + '</b>' : ''}</div></div>` : ''}
+    <h3 style="margin-top:18px">Transaction history</h3>
+    ${x.open ? '<p class="mute" style="margin-top:4px">To use your real history instead, add your past top ups and distributions with their dates, then remove the opening balance.</p>' : ''}
+    <div class="list">${(all ? x.hist : x.hist.slice(0, 6)).map(h => mmRow(x, h)).join('') || '<p class="empty">Nothing yet. Tap Top up to add your first deposit.</p>'}</div>
+    ${x.hist.length > 6 ? `<button class="link" data-a="histall" data-id="${id}">${all ? 'Show fewer' : `Show all ${x.hist.length}`}</button>` : ''}
+  </article>`;
+}
+const TX = { in: ['Top up', 'Amount added (₦)', 'Date'], out: ['Redeem', 'Amount taken out (₦)', 'Date'], dist: ['Income distribution', 'Amount distributed (₦)', 'Paid on'], val: ['Update the current value', "Current value in the fund's app (₦)", 'As of'] };
+function txForm(x) {
+  const [title, amtLabel, dateLabel] = TX[tx.t], o = tx.id ? get(tx.id) || {} : {}, re = tx.id ? !!o.re : reinvests(x);
+  const amt = tx.id ? o.amount : tx.t === 'dist' && tx.plan && x.nextAmt ? x.nextAmt.toFixed(2) : '', date = o.date || (tx.date && tx.date <= today() ? tx.date : today());
+  return `<form data-f="tx" class="card flat" style="margin-top:12px;background:var(--cream)"><h3>${tx.id ? 'Edit: ' : ''}${title}</h3>
+    <div class="two"><div><label for="x-a">${amtLabel}</label><input id="x-a" name="amount" inputmode="decimal" required value="${amt}"></div><div><label for="x-d">${dateLabel}</label><input id="x-d" type="date" name="date" value="${date}" max="${today()}" required></div></div>
+    ${tx.plan ? '<p class="mute" style="margin-top:6px">The amount is an estimate. Change it to what the fund really paid.</p>' : ''}
+    ${tx.t === 'dist' ? `<label for="x-r">Where did it go?</label><select id="x-r" name="re"><option value="1"${re ? ' selected' : ''}>Added to the fund balance</option><option value=""${re ? '' : ' selected'}>Paid to my bank</option></select>` : ''}
+    ${tx.t === 'in' || tx.t === 'out' ? `<label for="x-n">Note</label><input id="x-n" name="note" maxlength="60" value="${esc(o.note || '')}" placeholder="optional" autocomplete="off">` : ''}
+    ${tx.t === 'out' ? `<label class="check"><input type="checkbox" name="all"${o.all ? ' checked' : ''}>I took everything out</label>` : ''}
+    <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="tx" data-t="">Cancel</button>${tx.id ? `<button type="button" class="link bad" data-a="del" data-id="${esc(tx.id)}">Delete</button>` : ''}</div></form>`;
 }
 function fundCard(x, ds) {
   const paid = sum(ds.filter(d => d.fund === x.id), d => d.amount);
@@ -444,13 +532,19 @@ function fundCard(x, ds) {
   </article>`;
 }
 function fundForm(x) {
-  const s = x || { name: '', manager: '', type: 'Money market', qty: '', avg: '', px: '', color: PALETTE[(funds().length + 2) % PALETTE.length] };
+  const nq = addMonths(today().slice(0, 4) + '-01-01', Math.ceil((+today().slice(5, 7)) / 3) * 3);
+  const s = x || { name: '', manager: '', type: 'Money market', qty: '', avg: '', px: '', payEvery: 3, payNext: nq, color: PALETTE[(funds().length + 2) % PALETTE.length] };
+  const m = isMM(s), only = on => on ? '' : ' hidden disabled';
   return `<form class="card" data-f="fund" data-id="${esc(x ? x.id : '')}" style="grid-column:1/-1"><h2>${x ? 'Edit fund' : 'Add a fund'}</h2>
     <label for="g-n">Fund name</label><input id="g-n" name="name" required value="${esc(s.name)}" placeholder="e.g. ARM Money Market Fund" autocomplete="off">
     <div class="two"><div><label for="g-m">Fund company</label><select id="g-m" name="manager">${provOpts(s.manager, ['fund', 'bank'])}</select></div><div><label for="g-t">Type</label><select id="g-t" name="type">${['Money market', 'Fixed income', 'Equity', 'Balanced', 'Dollar fund', 'Other'].map(t => `<option${t === s.type ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>
-    <div class="three"><div><label for="g-q">Units</label><input id="g-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="g-a">Average paid per unit (₦)</label><input id="g-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="g-p">Unit price now (₦)</label><input id="g-p" name="px" inputmode="decimal" required value="${s.px}"></div></div>
-    <p class="mute" style="margin-top:6px">Money market funds usually stay at ₦1 or ₦100 a unit and grow by adding units: update the units when your statement comes.</p>
-    <h3 style="margin-top:16px">Regular payouts</h3><p class="mute">If the fund pays out (not reinvests), each payout shows on the payouts calendar on its date. Tick it when it lands.</p>
+    <fieldset data-only="mm"${only(m)}>
+      ${x ? '' : `<div class="two"><div><label for="g-i">First deposit (₦)</label><input id="g-i" name="first" inputmode="decimal" required placeholder="e.g. 20,000"></div><div><label for="g-id">Deposited on</label><input id="g-id" type="date" name="firstDate" value="${today()}" max="${today()}" required></div></div>`}
+      <div class="two"><div><label for="g-y">Estimated yield (% a year)</label><input id="g-y" name="yld" inputmode="decimal" value="${s.yld || ''}" placeholder="e.g. 21.09"></div><div><label for="g-r">Distributions are</label><select id="g-r" name="reinv"><option value="1"${reinvests(x || {}) ? ' selected' : ''}>Added to the balance</option><option value=""${reinvests(x || {}) ? '' : ' selected'}>Paid to my bank</option></select></div></div>
+      <p class="mute" style="margin-top:6px">No units needed: ${x ? 'use Top up, Redeem and Update value on the fund itself.' : 'add later top ups and past distributions on the fund after you save.'}</p>
+    </fieldset>
+    <fieldset data-only="units"${only(!m)}><div class="three"><div><label for="g-q">Units</label><input id="g-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="g-a">Average paid per unit (₦)</label><input id="g-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="g-p">Unit price now (₦)</label><input id="g-p" name="px" inputmode="decimal" required value="${s.px}"></div></div></fieldset>
+    <h3 style="margin-top:16px">Regular payouts</h3><p class="mute">Each payout or income distribution shows on the payouts calendar on its date. Tick it when it lands.</p>
     <div class="three"><div><label for="g-e">Pays out</label><select id="g-e" name="payEvery"><option value="0">Doesn't pay out</option>${Object.entries(PAY_EVERY).map(([k, n]) => `<option value="${k}"${+k === +(s.payEvery || 0) ? ' selected' : ''}>Every ${n}</option>`).join('')}</select></div><div><label for="g-nx">Next payout date</label><input id="g-nx" type="date" name="payNext" value="${esc(s.payNext || '')}"></div><div><label for="g-pa">About how much (₦)</label><input id="g-pa" name="payAmt" inputmode="decimal" value="${s.payAmt || ''}" placeholder="optional"></div></div>
     ${colorPick(s.color)}
     <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete fund</button>` : ''}</div>
@@ -458,7 +552,7 @@ function fundForm(x) {
 }
 function distForm() {
   return `<form data-f="dist" class="card flat" style="margin:12px 0;background:var(--cream)"><h3>Log a payout</h3>
-    <div class="two"><div><label for="p-f">Fund</label><select id="p-f" name="fund" required>${funds().map(f => `<option value="${esc(f.id)}"${f.id === divFor ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div><div><label for="p-d">Paid on</label><input id="p-d" type="date" name="date" value="${today()}" required></div></div>
+    <div class="two"><div><label for="p-f">Fund</label><select id="p-f" name="fund" required>${funds().filter(f => !isMM(f)).map(f => `<option value="${esc(f.id)}"${f.id === divFor ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div><div><label for="p-d">Paid on</label><input id="p-d" type="date" name="date" value="${today()}" required></div></div>
     <label for="p-a">Amount received (₦)</label><input id="p-a" name="amount" inputmode="decimal" required>
     <div class="gap"></div><div class="row start"><button class="pri">Save</button><button type="button" data-a="divfor" data-id="__close">Cancel</button></div></form>`;
 }
@@ -566,7 +660,7 @@ function settingsView() {
     ${edit && edit.k === 'prov' && edit.id === 'new' ? provForm(null) : ''}
     <div class="grid3">${list.map(p => edit && edit.k === 'prov' && edit.id === p.id ? provForm(p) : `<div class="card flat"><div class="row"><div class="row start" style="min-width:0">${logo(p.name, provPic(p), p.color, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(p.name)}</h3><p class="mute">${esc(PROV_TYPES[p.type] || '')}</p></div></div><button class="link" data-a="edit" data-k="prov" data-id="${esc(p.id)}">Edit</button></div></div>`).join('') || '<div class="card flat"><p class="empty">No providers yet.</p></div>'}</div>
   </section>
-  <section class="card flat"><h2>Prices</h2><p style="margin-top:6px">${SYNC ? `Share prices come live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a>: a server job checks every 20 minutes while the NGX is open, and its key stays on the server. A share uses the price you typed when there's no live price, or when you switch live off for it (Edit). ${LIVE.status && LIVE.status.ran_at ? 'Last check ' + esc(timeOf(LIVE.status.ran_at)) + (LIVE.status.ok ? ', ' + LIVE.status.count + ' NGX prices.' : ': ' + esc(LIVE.status.note || 'failed') + '.') : ''}` : 'Share prices are typed in by you, because sync is off on this device.'} Fund prices are typed in by you; the SEC only publishes them weekly.</p>${SYNC ? '<div class="gap"></div><button class="small" data-a="livenow">Check prices now</button>' : ''}</section>`;
+  <section class="card flat"><h2>Prices</h2><p style="margin-top:6px">${SYNC ? `Share prices come live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a>: a server job checks every 20 minutes while the NGX is open, and its key stays on the server. A share uses the price you typed when there's no live price, or when you switch live off for it (Edit). ${LIVE.status && LIVE.status.ran_at ? 'Last check ' + esc(timeOf(LIVE.status.ran_at)) + (LIVE.status.ok ? ', ' + LIVE.status.count + ' NGX prices.' : ': ' + esc(LIVE.status.note || 'failed') + '.') : ''}` : 'Share prices are typed in by you, because sync is off on this device.'} Unit trust prices are typed in by you; the SEC only publishes them weekly. Money market funds have a balance instead: type the value from the fund's app now and then, and Naira estimates the days in between.</p>${SYNC ? '<div class="gap"></div><button class="small" data-a="livenow">Check prices now</button>' : ''}</section>`;
 }
 let provDraftLogo = null;
 function provForm(p) {
@@ -595,10 +689,12 @@ function loadSample() {
   const dv = [['2026-03-18', 'SEPLAT', 70], ['2026-04-22', 'UBA', 2], ['2026-04-28', 'GTCO', 2.8], ['2026-05-14', 'ZENITHBANK', 4], ['2026-05-29', 'DANGCEM', 30], ['2026-06-19', 'SEPLAT', 70], ['2026-09-11', 'UBA', 1], ['2026-09-17', 'SEPLAT', 70], ['2026-10-09', 'GTCO', 1], ['2026-10-15', 'ZENITHBANK', 1], ['2026-12-12', 'SEPLAT', 70]];
   put(KINDS.div, 'ng-d-samplenext', { share: 'ng-s-ZENITHBANK', date: addDays(today(), 12), per: 0.3, amount: 0.3 * 4000, got: false, sample: true });
   dv.forEach(([date, sym, per], i) => { const s = sh.find(x => x[0] === sym); put(KINDS.div, 'ng-d-sample' + i, { share: 'ng-s-' + sym, date, per, amount: per * s[3], sample: true }); });
-  const fu = [['ARM Money Market Fund', arm, 'Money market', 3500, 100, 100, '#C6F432'], ['ARM Fixed Income Fund', arm, 'Fixed income', 1200, 128.4, 141.1, '#7ED957'], ['Stanbic IBTC Money Market Fund', sa, 'Money market', 250000, 1, 1, '#36C5F0'], ['Stanbic IBTC Nigerian Equity Fund', sa, 'Equity', 900, 182, 236.5, '#3D7BFF'], ['United Capital Balanced Fund', uc, 'Balanced', 2000, 64.2, 71.9, '#FF7EB6']];
-  const plans = { 0: [1, '2026-12-28', 5950], 1: [3, '2026-12-28', 3100], 2: [1, '2026-12-28', 4250], 4: [6, '2026-12-28', 2400] };
-  fu.forEach(([name, manager, type, qty, avg, px, color], i) => { const pl = plans[i] || [0, '', 0]; put(KINDS.fund, 'ng-f-sample' + i, { name, manager, type, qty, avg, px, pxDate: pd, color, payEvery: pl[0], payNext: pl[1], payAmt: pl[2], sample: true }); });
-  for (let m = 1; m <= 11; m++) { const d = `2026-${pad(m)}-28`; put(KINDS.dist, 'ng-x-a' + m, { fund: 'ng-f-sample0', date: d, amount: 5950, sample: true }); put(KINDS.dist, 'ng-x-s' + m, { fund: 'ng-f-sample2', date: d, amount: 4250, sample: true }); if (m % 3 === 0) put(KINDS.dist, 'ng-x-f' + m, { fund: 'ng-f-sample1', date: d, amount: 3100, sample: true }); if (m % 6 === 0) put(KINDS.dist, 'ng-x-u' + m, { fund: 'ng-f-sample4', date: d, amount: 2400, sample: true }); }
+  const fu = [['ARM Money Market Fund', arm, 'Money market', 0, 0, 0, '#C6F432'], ['ARM Fixed Income Fund', arm, 'Fixed income', 1200, 128.4, 141.1, '#7ED957'], ['Stanbic IBTC Money Market Fund', sa, 'Money market', 0, 0, 0, '#36C5F0'], ['Stanbic IBTC Nigerian Equity Fund', sa, 'Equity', 900, 182, 236.5, '#3D7BFF'], ['United Capital Balanced Fund', uc, 'Balanced', 2000, 64.2, 71.9, '#FF7EB6']];
+  const plans = { 0: [3, '2027-01-01', 0], 1: [3, '2026-12-28', 3100], 2: [1, '2026-12-28', 0], 4: [6, '2026-12-28', 2400] };
+  fu.forEach(([name, manager, type, qty, avg, px, color], i) => { const pl = plans[i] || [0, '', 0]; put(KINDS.fund, 'ng-f-sample' + i, { name, manager, type, qty, avg, px, pxDate: pd, color, payEvery: pl[0], payNext: pl[1], payAmt: pl[2], ...(type === 'Money market' ? { open: null, yld: i ? 19.5 : 21.09, reinv: !i } : {}), sample: true }); });
+  [[0, 'in', '2026-01-05', 250000, 'First deposit'], [0, 'in', '2026-05-12', 75000, ''], [0, 'out', '2026-08-20', 30000, ''], [2, 'in', '2025-12-28', 250000, 'First deposit']].forEach(([f, dir, date, amount, note], i) => put(KINDS.flow, 'ng-m-sample' + i, { fund: 'ng-f-sample' + f, dir, date, amount, note, sample: true }));
+  [['2026-04-01', 10350], ['2026-07-01', 12480], ['2026-10-01', 14620]].forEach(([date, amount], i) => put(KINDS.dist, 'ng-x-q' + i, { fund: 'ng-f-sample0', date, amount, re: true, sample: true }));
+  for (let m = 1; m <= 11; m++) { const d = `2026-${pad(m)}-28`; del('ng-x-a' + m); put(KINDS.dist, 'ng-x-s' + m, { fund: 'ng-f-sample2', date: d, amount: 4250, sample: true }); if (m % 3 === 0) put(KINDS.dist, 'ng-x-f' + m, { fund: 'ng-f-sample1', date: d, amount: 3100, sample: true }); if (m % 6 === 0) put(KINDS.dist, 'ng-x-u' + m, { fund: 'ng-f-sample4', date: d, amount: 2400, sample: true }); }
   const bo = [['FGN Savings Bond Mar 2028', 500000, 17.5, 2, '2026-03-11', '#3D7BFF'], ['FGN Savings Bond Sep 2028', 300000, 18.25, 3, '2025-09-10', '#36C5F0'], ['FGN Savings Bond Jun 2027', 200000, 16.75, 2, '2025-06-11', '#7E5BEF']];
   bo.forEach(([name, face, rate, years, issue, color], i) => { const b = { name, provider: dmo, face, rate, years, issue, color, sample: true, got: {} }; coupons(b).forEach(c => { if (c.past) b.got[c.i] = true; }); if (i === 0) delete b.got[3]; put(KINDS.bond, 'ng-b-sample' + i, b); });
   [['364-day T-bill', 1000000, 18.4, 364, '2026-05-07', '#FFC23D'], ['182-day T-bill', 500000, 16.9, 182, '2026-09-24', '#FF9F1C'], ['91-day T-bill', 400000, 15.6, 91, '2026-11-12', '#FFE14D'], ['91-day T-bill (Jul)', 300000, 15.2, 91, '2026-07-16', '#FFE14D']]
@@ -626,17 +722,20 @@ async function smallLogo(file) {
   c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/png');
 }
-const go = p => { page = p; edit = null; priceFor = null; divFor = null; fresh = true; render(); window.scrollTo(0, 0); };
+const go = p => { page = p; edit = null; priceFor = null; divFor = null; tx = null; fresh = true; render(); window.scrollTo(0, 0); };
+const showTx = () => { const f = document.querySelector('form[data-f=tx]'); if (f) { f.scrollIntoView({ block: 'center', behavior: 'smooth' }); f.amount.focus({ preventScroll: true }); } };
 const formData = f => Object.fromEntries(new FormData(f));
 
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a, id = b.dataset.id;
   if (a === 'page') go(id);
-  else if (a === 'edit') { edit = { k: b.dataset.k, id }; provDraftLogo = null; priceFor = null; render(); document.querySelector('form.card[data-f]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+  else if (a === 'edit') { edit = { k: b.dataset.k, id }; provDraftLogo = null; priceFor = null; tx = null; render(); document.querySelector('form.card[data-f]')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
   else if (a === 'cancel') { edit = null; provDraftLogo = null; render(); }
   else if (a === 'price') { priceFor = id || null; render(); if (id) $('np-' + id)?.select(); }
   else if (a === 'divfor' || a === 'distfor') { divFor = id === '__close' ? null : id; render(); document.querySelector('form[data-f=div],form[data-f=dist]')?.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+  else if (a === 'tx') { tx = b.dataset.t ? { t: b.dataset.t, fund: id, id: b.dataset.tx || '' } : null; render(); showTx(); }
+  else if (a === 'histall') { histAll[id] = !histAll[id]; render(); }
   else if (a === 'incrange') { incomeRange = +id; fresh = true; render(); }
   else if (a === 'coupon') {
     const bd = get(id); if (!bd) return; const i = b.dataset.i, got = { ...(bd.got || {}) };
@@ -647,18 +746,20 @@ document.addEventListener('click', e => {
     const k = b.dataset.k, x = get(id); if (!x) return; const { id: _, ...rest } = x;
     if (k === 'div') { put(KINDS.div, id, { ...rest, got: true }); toast('Dividend marked as received'); }
     else if (k === 'bills' || k === 'cps') { put(k === 'cps' ? KINDS.cp : KINDS.bill, id, { ...rest, got: true }); toast('Marked as received'); }
+    else if (k === 'plan' && isMM(x)) { go('funds'); tx = { t: 'dist', fund: id, id: '', date: b.dataset.date, plan: id + '@' + b.dataset.date }; render(); showTx(); return; }
     else if (k === 'plan') { const date = b.dataset.date; put(KINDS.dist, 'ng-x-' + uid(), { fund: id, date, amount: x.payAmt || 0, plan: id + '@' + date }); toast(x.payAmt ? 'Payout logged. Change the amount on Funds if it differed.' : 'Payout ticked. Add the amount on Funds.'); }
     render();
   }
   else if (a === 'livenow') refreshLive(b);
   else if (a === 'tenor') { const f = b.closest('form'); f.days.value = id; f.querySelectorAll('[data-a=tenor]').forEach(x => x.classList.toggle('on', x === b)); }
   else if (a === 'roll') { const x = get(id); if (!x) return; const { id: _, ...rest } = x; edit = { k: b.dataset.k, id: 'new' }; render(); const f = document.querySelector('form[data-f=disc]'); if (f) { const m = matOf(x); f.name.value = x.name; f.face.value = x.face; f.rate.value = x.rate; f.days.value = x.days; f.issue.value = m; if (f.provider) f.provider.value = x.provider || ''; if (f.issuer) f.issuer.value = x.issuer || ''; f.scrollIntoView({ block: 'start' }); } }
-  else if (a === 'del') {
-    if (!b.dataset.sure) { b.dataset.sure = 1; const t = b.textContent; b.textContent = 'Tap again to delete'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = t; } }, 3000); return; }
+  else if (a === 'del' || a === 'delopen') {
+    if (!b.dataset.sure) { b.dataset.sure = 1; const t = b.textContent; b.textContent = 'Tap again to ' + (a === 'del' ? 'delete' : 'remove'); setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = t; } }, 3000); return; }
+    if (a === 'delopen') { const x = get(id); if (x) put(KINDS.fund, id, { ...x, open: null }); toast('Opening balance removed'); render(); return; }
     const r = recs[id];
     if (r && r.kind === KINDS.share) for (const d of divs().filter(d => d.share === id)) del(d.id);
-    if (r && r.kind === KINDS.fund) for (const d of dists().filter(d => d.fund === id)) del(d.id);
-    del(id); edit = null; toast('Deleted'); render();
+    if (r && r.kind === KINDS.fund) for (const d of [...dists(), ...flows()].filter(d => d.fund === id)) del(d.id);
+    del(id); edit = null; tx = null; toast('Deleted'); render();
   }
   else if (a === 'sample') { loadSample(); fresh = true; go('home'); toast('Sample portfolio loaded'); pullLive(); }
   else if (a === 'unsample') { let n = 0; for (const r of Object.values(recs)) if (!r.deleted && r.data && r.data.sample) { del(r.id); n++; } toast(n ? 'Sample data removed' : 'No sample data'); render(); }
@@ -683,6 +784,7 @@ document.addEventListener('change', async e => {
       toast(n + ' items restored'); render();
     } catch { toast('That file is not a Naira backup.'); }
   }
+  if (t.id === 'g-t') t.form.querySelectorAll('fieldset[data-only]').forEach(s => { s.hidden = s.disabled = (s.dataset.only === 'mm') !== (t.value === 'Money market'); });
   if (t.name === 'color' && t.type === 'radio') t.closest('.pills').querySelectorAll('.dot').forEach(d => d.style.borderWidth = d.previousElementSibling.checked ? '4px' : '2px');
 });
 
@@ -703,10 +805,35 @@ document.addEventListener('submit', async e => {
     put(KINDS.share, id || 'ng-s-' + uid(), rec); edit = null; toast('Saved'); pullLive();
   }
   else if (k === 'fund') {
-    const rec = { ...base, name: d.name.trim().slice(0, 80), manager: d.manager, type: d.type, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color, payEvery: +d.payEvery || 0, payNext: d.payNext || '', payAmt: num(d.payAmt) };
+    const rec = { ...base, name: d.name.trim().slice(0, 80), manager: d.manager, type: d.type, color: d.color || base.color, payEvery: +d.payEvery || 0, payNext: d.payNext || '', payAmt: num(d.payAmt) };
     if (rec.payEvery && !rec.payNext) { toast('Add the next payout date'); return; }
-    if (!base.px || base.px !== rec.px) rec.pxDate = today();
-    put(KINDS.fund, id || 'ng-f-' + uid(), rec); edit = null; toast('Saved');
+    const fid = id || 'ng-f-' + uid();
+    if (isMM(rec)) {
+      Object.assign(rec, { yld: num(d.yld), reinv: !!d.reinv });
+      if (!id) {
+        const first = num(d.first); if (!(first > 0)) { toast('Type the first deposit'); return; }
+        Object.assign(rec, { qty: 0, avg: 0, px: 0, open: null });
+        put(KINDS.flow, 'ng-m-' + uid(), { fund: fid, dir: 'in', date: d.firstDate, at: new Date().toISOString(), amount: first, note: 'First deposit' });
+      }
+    } else {
+      Object.assign(rec, { qty: num(d.qty), avg: num(d.avg), px: num(d.px) });
+      for (const key of ['open', 'val', 'valDate', 'valAt']) delete rec[key];
+      if (!base.px || base.px !== rec.px) rec.pxDate = today();
+    }
+    put(KINDS.fund, fid, rec); edit = null; toast('Saved');
+  }
+  else if (k === 'tx') {
+    const x = get(tx?.fund); if (!x) return;
+    const amount = num(d.amount), at = new Date().toISOString(), o = tx.id ? get(tx.id) || {} : {}, tag = x.sample ? { sample: true } : {};
+    if (!(amount > 0)) { toast('Type an amount'); return; }
+    if (tx.t === 'val') put(KINDS.fund, x.id, { ...x, val: amount, valDate: d.date, valAt: at });
+    else if (tx.t === 'dist') put(KINDS.dist, tx.id || 'ng-x-' + uid(), { at, ...tag, ...o, ...(tx.plan ? { plan: tx.plan } : {}), fund: x.id, date: d.date, amount, re: !!d.re });
+    else {
+      const has = mmCalc(x).value + (o.dir === 'out' ? o.amount : 0);
+      if (tx.t === 'out' && !d.all && d.date === today() && amount > has) { toast('That is more than the fund holds. Update the value first, or tick that you took everything out.'); return; }
+      put(KINDS.flow, tx.id || 'ng-m-' + uid(), { at, ...tag, ...o, fund: x.id, dir: tx.t, date: d.date, amount, note: d.note.trim(), all: tx.t === 'out' && !!d.all });
+    }
+    toast({ in: 'Top up saved', out: 'Redemption saved', dist: 'Distribution saved', val: 'Value updated' }[tx.t]); tx = null;
   }
   else if (k === 'price') {
     const x = get(id); if (!x) return; const { id: _, ...rest } = x;
