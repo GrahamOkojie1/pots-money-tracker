@@ -130,3 +130,16 @@ form.card h2{margin-bottom:4px}
 .foot{font-size:12px;color:var(--mute)}
 details summary{cursor:pointer;font-weight:700;min-height:36px;display:flex;align-items:center}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* Live prices + payouts calendar */
+.pill.due{background:#FFE7A3}.pill.soon{background:#DCE7FF}
+.livebar{background:#E3F7EA;margin:0 0 16px;align-items:flex-start}
+.livebar .dot{margin-top:4px;flex:none}
+.livebar a{color:inherit;font-weight:700}
+.dot.pulse{animation:pulse 2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot.pulse{animation:none}}
+.livetag{display:inline-block;background:#0A7F4F;color:#fff;border-radius:999px;padding:0 7px;font-weight:700;letter-spacing:.02em}
+.kv div.livecell{background:#E3F7EA}
+.soonbar{margin-top:12px;background:var(--cream,#FFF8EC);font-size:14px}
+.item.duenow{background:#FFF3C9;border-radius:12px;padding-left:8px;padding-right:8px}

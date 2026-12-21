@@ -1,5 +1,5 @@
 // Offline support for Naira. Bump VERSION whenever the app files change.
-const VERSION = 'naira-v1';
+const VERSION = 'naira-v2';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', '../config.js', '../vendor/supabase.js', '../chart3d.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
