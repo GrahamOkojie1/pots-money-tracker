@@ -40,7 +40,7 @@ Same login and Supabase table as Pots: its records have kinds starting `ng-` and
 
 - **Overview**: total in naira and euro, value per type, 3D allocation doughnut, income received per month, coupons and maturities in the next 90 days, value per provider.
 - **Shares**: holdings per stockbroker, paid vs worth today, **live NGX prices** (with your typed price as backup), dividends, including declared dividends that show on their payment date.
-- **Mutual funds**: funds per fund company, unit prices (typed; the SEC only publishes weekly), payouts, and regular payout schedules (every month, 3, 6 or 12 months).
+- **Mutual funds**: money market funds as a naira balance (top up, redeem, income distributions, estimated yield, transaction history; type the value from the fund's app now and then and the days between are estimated), other funds as units with a typed price (the SEC only publishes weekly), value per fund company, and regular payout schedules (every month, 3, 6 or 12 months).
 - **Savings bonds**: FGN savings bonds with quarterly coupons worked out from the settlement date; tick each coupon when it lands.
 - **Treasury bills** and **Commercial papers**: discount, true yield, days left, maturity ladder, roll over.
 - **Settings**: €/₦ rate (typed, or fetched daily from ExchangeRate-API), providers with logos, backup and restore, sample portfolio.
