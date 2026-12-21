@@ -102,13 +102,58 @@ async function pull() {
     }
     if (data.length < 1000) break;
   }
-  saveLocal(); if (changed) softRender();
+  saveLocal(); if (changed) { softRender(); if (Object.values(recs).some(r => r.kind === KINDS.share && r.dirty === false && !LIVE.px[String(r.data?.sym || '').toUpperCase()])) pullLive(); }
 }
 function setSync(s) { syncState = s; const el = $('syncdot'); if (el) el.outerHTML = syncBadge(); }
 function syncBadge() {
   if (!SYNC) return '<span id="syncdot" class="sync warn">This device only</span>';
   const m = { idle: ['ok', 'Synced'], syncing: ['', 'Syncing…'], offline: ['warn', 'Offline'], error: ['warn', 'Sync problem'] }[syncState];
   return `<span id="syncdot" class="sync ${m[0]}">${m[1]}</span>`;
+}
+
+/* ---------- live NGX prices ----------
+   A server job copies prices from ngnmarket.com into the table ng_prices every
+   20 minutes in trading hours (supabase/functions/ngx-prices). The app only
+   reads that table, so the API key never reaches the phone. Shares use the
+   live price when there is one, and the price you typed otherwise. */
+let LIVE = { px: {}, status: null, at: '' };
+function loadLive() { try { LIVE = { px: {}, status: null, at: '', ...(JSON.parse(localStorage.getItem('naira-live')) || {}) }; } catch { } }
+function saveLive() { try { localStorage.setItem('naira-live', JSON.stringify(LIVE)); } catch { } }
+async function pullLive() {
+  if (!SYNC || !user) return;
+  const syms = [...new Set(shares().map(s => String(s.sym || '').toUpperCase()).filter(Boolean))];
+  try {
+    const [{ data: st }, { data: rows }] = await Promise.all([
+      sb.from('ng_price_status').select('ran_at,ok,count,note').eq('id', 1).maybeSingle(),
+      syms.length ? sb.from('ng_prices').select('symbol,name,price,prev_close,change_pct,last_updated,fetched_at').in('symbol', syms) : Promise.resolve({ data: [] })
+    ]);
+    const px = {}; for (const r of rows || []) px[r.symbol] = { price: +r.price, chg: r.change_pct == null ? null : +r.change_pct, at: r.last_updated || r.fetched_at };
+    LIVE = { px, status: st || null, at: new Date().toISOString() }; saveLive(); softRender();
+  } catch (e) { console.warn('live prices', e); }
+}
+async function refreshLive(btn) {
+  if (!SYNC || !user) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    const r = await fetch(CFG.supabaseUrl + '/functions/v1/ngx-prices', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: CFG.supabaseKey }, body: '{"source":"app"}' });
+    const j = await r.json().catch(() => ({}));
+    await pullLive();
+    toast(j.ok ? (j.skipped ? 'Prices are up to date' : 'Prices updated') : 'Live prices are not available right now');
+  } catch { toast('Could not reach the price service. Check your connection.'); }
+  render();
+}
+const liveOf = s => (s.live !== false && LIVE.px[String(s.sym || '').toUpperCase()]) || null;
+const timeOf = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+function liveBanner() {
+  if (!SYNC) return '';
+  const st = LIVE.status, any = shares().some(s => s.live !== false);
+  if (!any) return '';
+  const last = Object.values(LIVE.px).map(p => p.at).sort().pop();
+  let msg;
+  if (st && st.note === 'No ngnmarket key yet') msg = '<b>Live prices are set up and waiting for the ngnmarket key.</b> Until then the app uses the prices you type.';
+  else if (last) msg = `<b>Live NGX prices</b>, last trade update ${esc(timeOf(last))}. They refresh every 20 minutes while the NGX is open (9am to 4pm Lagos time, Monday to Friday).${st && !st.ok && st.note ? ' <span class="bad">Last check failed: ' + esc(st.note) + '.</span>' : ''}`;
+  else msg = '<b>Live NGX prices</b> will show here after the next check.' + (st && !st.ok && st.note ? ' <span class="bad">Last check failed: ' + esc(st.note) + '.</span>' : '');
+  return `<div class="alert livebar"><span class="dot pulse" style="background:${last ? '#0A7F4F' : '#C9CCD3'}"></span><div style="flex:1">${msg}<div class="mute" style="margin-top:2px">Prices from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a>, about 20 minutes behind the market.</div></div><button class="small" data-a="livenow">Refresh</button></div>`;
 }
 
 /* ---------- data ---------- */
@@ -122,10 +167,24 @@ const bonds = () => live(KINDS.bond).sort((a, b) => a.issue.localeCompare(b.issu
 const bills = () => live(KINDS.bill).sort((a, b) => matOf(a).localeCompare(matOf(b)));
 const cps = () => live(KINDS.cp).sort((a, b) => matOf(a).localeCompare(matOf(b)));
 const divs = () => live(KINDS.div).sort((a, b) => b.date.localeCompare(a.date));
+const divGot = d => d.got !== false;
+const paidDivs = () => divs().filter(divGot);
+// Regular fund payouts: every payEvery months from payNext, about payAmt each.
+// A payout ticked as received becomes a normal payout record with plan = fund id @ date.
+function fundPlan(f, from, to) {
+  if (!(f.payEvery > 0) || !f.payNext) return [];
+  const got = new Set(dists().filter(d => d.plan).map(d => d.plan)), out = [];
+  for (let i = 0, d = f.payNext; d <= to && i < 400; i++, d = addMonths(f.payNext, f.payEvery * i)) if (d >= from) out.push({ date: d, amt: f.payAmt || 0, key: f.id + '@' + d, got: got.has(f.id + '@' + d) });
+  return out;
+}
 const dists = () => live(KINDS.dist).sort((a, b) => b.date.localeCompare(a.date));
 
-function shareCalc(s) { const value = s.qty * s.px, cost = s.qty * s.avg, pl = value - cost; return { ...s, value, cost, pl, plp: cost ? pl / cost * 100 : 0 }; }
-const fundCalc = shareCalc;
+function shareCalc(s) {
+  const lv = liveOf(s), px = lv ? lv.price : s.px;
+  const value = s.qty * px, cost = s.qty * s.avg, pl = value - cost;
+  return { ...s, typedPx: s.px, px, lv, pxAt: lv ? lv.at : s.pxDate, value, cost, pl, plp: cost ? pl / cost * 100 : 0 };
+}
+function fundCalc(s) { const value = s.qty * s.px, cost = s.qty * s.avg, pl = value - cost; return { ...s, value, cost, pl, plp: cost ? pl / cost * 100 : 0 }; }
 const bondEnd = b => addMonths(b.issue, Math.round(b.years * 12));
 function coupons(b) {
   const n = Math.round(b.years * 4), amt = b.face * b.rate / 100 / 4, t = today(), out = [];
@@ -158,7 +217,7 @@ function totals() {
 function incomeEvents() {
   const t = today(), shareOf = Object.fromEntries(shares().map(s => [s.id, s])), fundOf = Object.fromEntries(funds().map(f => [f.id, f]));
   const ev = [];
-  for (const d of divs()) ev.push({ type: 'Dividends', date: d.date, amt: d.amount, what: (shareOf[d.share] || {}).sym || 'Dividend' });
+  for (const d of paidDivs()) ev.push({ type: 'Dividends', date: d.date, amt: d.amount, what: (shareOf[d.share] || {}).sym || 'Dividend' });
   for (const d of dists()) ev.push({ type: 'Fund payouts', date: d.date, amt: d.amount, what: (fundOf[d.fund] || {}).name || 'Fund payout' });
   for (const b of bonds()) for (const c of coupons(b)) if (c.got) ev.push({ type: 'Coupons', date: c.date, amt: c.amt, what: b.name });
   for (const x of [...bills(), ...cps()].map(discCalc)) if (x.matured) ev.push({ type: 'Bills & CP interest', date: x.mat, amt: x.disc, what: x.name });
@@ -264,35 +323,42 @@ function homeView() {
     </section>
   </div>
   <div class="grid2">
-    <section class="card"><h2>Coming up</h2><p class="mute">Coupons and maturities in the next 90 days</p><div class="gap"></div>${upcomingList(up)}</section>
+    <section class="card"><h2>Payouts calendar</h2><p class="mute">Dividends, fund payouts, coupons and maturities from the dates you entered. Each one shows on its day; tick it when the money lands.</p><div class="gap"></div>${upcomingList(up)}</section>
     <section class="card"><h2>By provider</h2><p class="mute">Today's value with each broker, fund manager and issuer</p>
       ${provRows.length ? chart('ch-prov', 'bars', { label: 'Value by provider', labels: provRows.map(([id]) => prov(id).name), series: [{ name: 'Value', color: '#13161F', colors: provRows.map(([id], i) => prov(id).color || PALETTE[i % PALETTE.length]), values: provRows.map(([, v]) => v) }], tip: i => E(provRows[i][1]) }) : '<p class="empty">Link holdings to providers to see this.</p>'}
       <div class="list">${provRows.map(([id, v]) => `<div class="item row">${provChip(id)}<span class="num"><b>${N(v)}</b> <span class="mute">${E(v)}</span></span></div>`).join('')}</div>
     </section>
   </div>
-  <p class="foot">Share and fund prices are the ones you type in, with the date. The euro figures use €1 = ₦${rate().toLocaleString('en-GB')}${S().rateDate ? ' (' + fd(S().rateDate) + ')' : ''}.</p>`;
+  <p class="foot">${SYNC ? 'Share prices are live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a> when available (about 20 minutes behind), otherwise the ones you type. Fund prices are the ones you type, with the date.' : 'Share and fund prices are the ones you type in, with the date.'} The euro figures use €1 = ₦${rate().toLocaleString('en-GB')}${S().rateDate ? ' (' + fd(S().rateDate) + ')' : ''}.</p>`;
 }
+// Every scheduled payout not yet ticked as received: up to 120 days overdue, and the next `days` days.
 function upcoming(days) {
-  const t = today(), end = addDays(t, days), out = [];
-  for (const b of bonds()) for (const c of coupons(b)) if (!c.got && c.date <= end && c.date >= addDays(t, -120)) out.push({ kind: 'coupon', id: b.id, i: c.i, date: c.date, amt: c.amt + (c.last ? b.face : 0), what: b.name, sub: c.last ? `Last coupon + ${N(b.face)} back` : `Coupon ${c.i} of ${Math.round(b.years * 4)}`, color: b.color || ASSETS.bonds.color });
-  for (const [k, list] of [['bills', bills()], ['cps', cps()]]) for (const x of list.map(discCalc)) if (x.mat >= t && x.mat <= end) out.push({ kind: k, id: x.id, date: x.mat, amt: x.face, what: x.name, sub: `Matures · ${N(x.disc)} interest`, color: x.color || ASSETS[k].color });
+  const t = today(), end = addDays(t, days), back = addDays(t, -120), out = [];
+  for (const b of bonds()) for (const c of coupons(b)) if (!c.got && c.date <= end && c.date >= back) out.push({ kind: 'coupon', id: b.id, i: c.i, date: c.date, amt: c.amt + (c.last ? b.face : 0), what: b.name, sub: c.last ? `Last coupon + ${N(b.face)} back` : `Coupon ${c.i} of ${Math.round(b.years * 4)}`, color: b.color || ASSETS.bonds.color });
+  for (const [k, list] of [['bills', bills()], ['cps', cps()]]) for (const x of list.map(discCalc)) if (!x.got && x.mat >= back && x.mat <= end) out.push({ kind: k, id: x.id, date: x.mat, amt: x.face, what: x.name, sub: `${ASSETS[k].short} matures · ${N(x.disc)} interest`, color: x.color || ASSETS[k].color });
+  const shareOf = Object.fromEntries(shares().map(x => [x.id, x]));
+  for (const d of divs()) if (!divGot(d) && d.date <= end) { const sh = shareOf[d.share] || { sym: '?' }; out.push({ kind: 'div', id: d.id, date: d.date, amt: d.amount, what: sh.sym + ' dividend', sub: d.per ? N2(d.per) + ' a share' : 'Declared dividend', color: sh.color || ASSETS.shares.color }); }
+  for (const f of funds()) for (const o of fundPlan(f, back, end)) if (!o.got) out.push({ kind: 'plan', id: f.id, date: o.date, amt: o.amt, what: f.name, sub: 'Fund payout' + (o.amt ? ' (about)' : ''), color: f.color || ASSETS.funds.color });
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 function upcomingList(up) {
   if (!up.length) return '<div class="alert ok"><span class="dot" style="background:#0A7F4F"></span><div><b>Nothing due in the next 90 days</b></div></div>';
-  const t = today();
-  return `<div class="list">${up.map(u => { const n = daysBetween(t, u.date); return `<div class="item row"><div class="row start" style="min-width:0"><span class="dot" style="background:${esc(u.color)};width:14px;height:14px"></span><div style="min-width:0"><b class="ellip" style="display:block">${esc(u.what)}</b><span class="mute">${esc(u.sub)} · ${n < 0 ? 'was due ' + fds(u.date) : n === 0 ? 'today' : fds(u.date) + ', in ' + n + ' days'}</span></div></div><div style="text-align:right;flex:none"><b class="num">${N(u.amt)}</b><div class="mute num">${E(u.amt)}</div>${u.kind === 'coupon' && u.date <= t ? `<button class="small" data-a="coupon" data-id="${esc(u.id)}" data-i="${u.i}">Received</button>` : ''}</div></div>`; }).join('')}</div>`;
+  const t = today(), due = up.filter(u => u.date <= t), soon = up.filter(u => u.date > t);
+  const row = u => { const n = daysBetween(t, u.date); const btn = u.kind === 'coupon' ? `data-a="coupon" data-id="${esc(u.id)}" data-i="${u.i}"` : `data-a="recv" data-k="${u.kind}" data-id="${esc(u.id)}" data-date="${u.date}"`;
+    return `<div class="item row ${n <= 0 ? 'duenow' : ''}"><div class="row start" style="min-width:0"><span class="dot" style="background:${esc(u.color)};width:14px;height:14px"></span><div style="min-width:0"><b class="ellip" style="display:block">${esc(u.what)}</b><span class="mute">${esc(u.sub)} · ${n < 0 ? 'was due ' + fds(u.date) : n === 0 ? 'due today' : fds(u.date) + ', in ' + n + ' day' + (n === 1 ? '' : 's')}</span></div></div><div style="text-align:right;flex:none"><b class="num">${u.amt ? N(u.amt) : '–'}</b><div class="mute num">${u.amt ? E(u.amt) : ''}</div>${n <= 0 ? `<button class="small pri" ${btn}>Received</button>` : ''}</div></div>`; };
+  return `${due.length ? `<p class="lbl" style="margin:4px 0 6px">Due now · tick when it lands</p><div class="list">${due.map(row).join('')}</div>` : ''}${soon.length ? `<p class="lbl" style="margin:${due.length ? 14 : 4}px 0 6px">Coming up</p><div class="list">${soon.map(row).join('')}</div>` : ''}`;
 }
 
 /* Shares */
 function sharesView() {
   const list = shares().map(shareCalc), a = ASSETS.shares, yr = today().slice(0, 4);
   const value = sum(list, x => x.value), cost = sum(list, x => x.cost), pl = value - cost;
-  const dv = divs(), dvYear = sum(dv.filter(d => d.date.startsWith(yr)), d => d.amount);
+  const dvAll = divs(), dv = dvAll.filter(divGot), dvYear = sum(dv.filter(d => d.date.startsWith(yr)), d => d.amount);
   const brokers = [...new Set(list.map(x => x.broker))];
   const months = monthsFrom(ymOf(addMonths(today(), -11)), 12);
   return `${pageHead('Shares', 'NGX shares', a.color, `<button class="pri" data-a="edit" data-k="share" data-id="new">+ Add a share</button>`)}
   ${edit && edit.k === 'share' && edit.id === 'new' ? shareForm(null) : ''}
+  ${list.length ? liveBanner() : ''}
   <section class="hero" style="background:${a.color}">
     <div><span class="lbl" style="color:var(--ink)">Shares value today</span><div class="big num">${N(value)}</div><div class="eur num">≈ ${E(value)}</div></div>
     <div class="stats">${stat('Paid', N(cost), E(cost))}${stat('Gain or loss', NS(pl), cost ? P(pl / cost * 100) : '', pc(pl))}${stat('Dividends ' + yr, N(dvYear), E(dvYear))}</div>
@@ -303,44 +369,48 @@ function sharesView() {
   <section class="sec"><h2>Holdings</h2><div class="grid3">
     ${list.map(x => edit && edit.k === 'share' && edit.id === x.id ? shareForm(x) : shareCard(x)).join('') || '<div class="card flat"><p class="empty">No shares yet. Tap + Add a share.</p></div>'}
   </div></section>
-  <section class="card"><div class="sechead"><div><h2>Dividends received</h2><p class="mute">Last 12 months, by share</p></div>${list.length ? `<button data-a="divfor" data-id="">+ Log a dividend</button>` : ''}</div>
+  <section class="card"><div class="sechead"><div><h2>Dividends</h2><p class="mute">Received in the last 12 months, by share. Add a declared dividend with its payment date and it shows on that day.</p></div>${list.length ? `<button data-a="divfor" data-id="">+ Add a dividend</button>` : ''}</div>
     ${divFor !== null ? divForm() : ''}
     ${dv.length ? chart('ch-div', 'bars', { label: 'Dividends per month by share', labels: months.map(monthLabel), series: list.filter(x => dv.some(d => d.share === x.id)).map(x => ({ name: x.sym, color: x.color || a.color, values: months.map(m => sum(dv.filter(d => d.share === x.id && ymOf(d.date) === m), d => d.amount)) })) }, 'tall') : '<p class="empty">No dividends logged yet.</p>'}
-    <div class="list">${dv.slice(0, 30).map(d => { const s = get(d.share) || { sym: '?' }; return `<div class="item row"><div><b>${esc(s.sym)}</b> <span class="mute">${fd(d.date)}${d.per ? ' · ' + N2(d.per) + ' a share' : ''}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this dividend">✕</button></div></div>`; }).join('')}</div>
+    <div class="list">${dvAll.slice(0, 40).map(d => { const s = get(d.share) || { sym: '?' }, got = divGot(d), due = !got && d.date <= today(); return `<div class="item row"><div><b>${esc(s.sym)}</b> ${got ? '' : `<span class="pill ${due ? 'due' : 'soon'}">${due ? 'Due' : 'Coming'}</span> `}<span class="mute">${got ? '' : 'pays '}${fd(d.date)}${d.per ? ' · ' + N2(d.per) + ' a share' : ''}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span>${got ? '' : `<button class="small${due ? ' pri' : ''}" data-a="recv" data-k="div" data-id="${esc(d.id)}">Received</button>`}<button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this dividend">✕</button></div></div>`; }).join('')}</div>
   </section>`;
 }
 function shareCard(x) {
   return `<article class="card" style="border-top:10px solid ${esc(x.color || ASSETS.shares.color)}">
     <div class="row"><div style="min-width:0"><h3>${esc(x.sym)}</h3><p class="mute ellip">${esc(x.name || '')}</p></div><button class="link" data-a="edit" data-k="share" data-id="${esc(x.id)}">Edit</button></div>
     <div style="margin-top:8px">${provChip(x.broker)}</div>
-    <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div><small>Price</small><b class="num">${N2(x.px)}</b><small>${x.pxDate ? fds(x.pxDate) : ''}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div></div>
-    ${priceFor === x.id ? priceForm(x, 'share') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">Update price</button><button class="small" data-a="divfor" data-id="${esc(x.id)}">Log dividend</button></div>`}
+    <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div${x.lv ? ' class="livecell"' : ''}><small>${x.lv ? '<span class="livetag">Live</span>' : 'Price'}</small><b class="num">${N2(x.px)}</b><small class="num">${x.lv ? (x.lv.chg != null ? `<span class="${pc(x.lv.chg)}">${P(x.lv.chg)}</span> today` : esc(timeOf(x.lv.at))) : (x.pxDate ? 'typed ' + fds(x.pxDate) : '')}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div></div>
+    ${priceFor === x.id ? priceForm({ ...x, px: x.typedPx }, 'share') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">${x.lv ? 'Backup price' : 'Update price'}</button><button class="small" data-a="divfor" data-id="${esc(x.id)}">Add dividend</button></div>`}
   </article>`;
 }
 function priceForm(x, k) {
-  return `<form data-f="price" data-id="${esc(x.id)}" data-k="${k}" class="two" style="margin-top:12px;align-items:end"><div><label for="np-${esc(x.id)}" style="margin-top:0">${k === 'share' ? 'Price per share' : 'Unit price'} (₦)</label><input id="np-${esc(x.id)}" name="px" inputmode="decimal" value="${x.px}" required></div><div class="row"><button class="pri small">Save</button><button type="button" class="small" data-a="price" data-id="">Cancel</button></div></form>`;
+  return `<form data-f="price" data-id="${esc(x.id)}" data-k="${k}" class="two" style="margin-top:12px;align-items:end"><div><label for="np-${esc(x.id)}" style="margin-top:0">${k === 'share' ? (x.lv ? 'Backup price, used when live is off' : 'Price per share') : 'Unit price'} (₦)</label><input id="np-${esc(x.id)}" name="px" inputmode="decimal" value="${x.px}" required></div><div class="row"><button class="pri small">Save</button><button type="button" class="small" data-a="price" data-id="">Cancel</button></div></form>`;
 }
 function shareForm(x) {
+  if (x && 'typedPx' in x) x = { ...x, px: x.typedPx };
   const s = x || { sym: '', name: '', broker: '', qty: '', avg: '', px: '', color: PALETTE[shares().length % PALETTE.length] };
   return `<form class="card" data-f="share" data-id="${esc(x ? x.id : '')}" style="grid-column:1/-1"><h2>${x ? 'Edit ' + esc(x.sym) : 'Add a share'}</h2>
     <div class="two"><div><label for="f-sym">Ticker</label><input id="f-sym" name="sym" required value="${esc(s.sym)}" placeholder="e.g. ZENITHBANK" autocapitalize="characters" autocomplete="off"></div><div><label for="f-nm">Company</label><input id="f-nm" name="name" value="${esc(s.name)}" placeholder="e.g. Zenith Bank" autocomplete="off"></div></div>
     <label for="f-br">Stockbroker</label><select id="f-br" name="broker">${provOpts(s.broker, ['broker', 'bank'])}</select>
     <div class="three"><div><label for="f-q">Units</label><input id="f-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="f-a">Average paid (₦)</label><input id="f-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="f-p">Price now (₦)</label><input id="f-p" name="px" inputmode="decimal" required value="${s.px}"></div></div>
+    ${SYNC ? `<label class="check"><input type="checkbox" name="live"${s.live !== false ? ' checked' : ''}>Use the live NGX price when there is one (the price above is the backup)</label>` : ''}
     ${colorPick(s.color)}
     <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete share</button>` : ''}</div>
   </form>`;
 }
 function divForm() {
   const list = shares();
-  return `<form data-f="div" class="card flat" style="margin:12px 0;background:var(--cream)"><h3>Log a dividend</h3>
+  return `<form data-f="div" class="card flat" style="margin:12px 0;background:var(--cream)"><h3>Add a dividend</h3>
     <div class="two"><div><label for="d-s">Share</label><select id="d-s" name="share" required>${list.map(s => `<option value="${esc(s.id)}"${s.id === divFor ? ' selected' : ''}>${esc(s.sym)}</option>`).join('')}</select></div><div><label for="d-d">Paid on</label><input id="d-d" type="date" name="date" value="${today()}" required></div></div>
     <div class="two"><div><label for="d-p">Per share (₦)</label><input id="d-p" name="per" inputmode="decimal" placeholder="e.g. 4.00"></div><div><label for="d-t">or total received (₦)</label><input id="d-t" name="amount" inputmode="decimal" placeholder="after tax"></div></div>
-    <p class="mute" style="margin-top:6px">Type the amount per share (it's multiplied by your units) or the total that landed in your account.</p>
+    <p class="mute" style="margin-top:6px">Type the amount per share (it's multiplied by your units) or the total that lands in your account.</p>
+    <label class="check"><input type="checkbox" name="coming">Not paid yet: it's declared and pays on this date. It goes on the payouts calendar and you tick it when it lands.</label>
     <div class="gap"></div><div class="row start"><button class="pri">Save</button><button type="button" data-a="divfor" data-id="__close">Cancel</button></div></form>`;
 }
 const colorPick = sel => `<label>Colour</label><div class="pills">${PALETTE.map(c => `<label class="check" style="margin:0;gap:0"><input type="radio" name="color" value="${c}"${c === sel ? ' checked' : ''} style="position:absolute;opacity:0;width:1px;height:1px"><span class="dot" style="width:30px;height:30px;border-width:${c === sel ? 4 : 2}px;background:${c}" title="${c}"></span></label>`).join('')}</div>`;
 
 /* Mutual funds */
+const PAY_EVERY = { 1: 'month', 3: '3 months', 6: '6 months', 12: 'year' };
 function fundsView() {
   const list = funds().map(fundCalc), a = ASSETS.funds, yr = today().slice(0, 4);
   const value = sum(list, x => x.value), cost = sum(list, x => x.cost), pl = value - cost;
@@ -358,7 +428,7 @@ function fundsView() {
   <section class="sec"><h2>Your funds</h2><div class="grid3">
     ${list.map(x => edit && edit.k === 'fund' && edit.id === x.id ? fundForm(x) : fundCard(x, ds)).join('') || '<div class="card flat"><p class="empty">No funds yet. Tap + Add a fund.</p></div>'}
   </div></section>
-  <section class="card"><div class="sechead"><div><h2>Payouts received</h2><p class="mute">Interest or dividends paid out by your funds (not reinvested)</p></div>${list.length ? `<button data-a="distfor" data-id="">+ Log a payout</button>` : ''}</div>
+  <section class="card"><div class="sechead"><div><h2>Payouts received</h2><p class="mute">Interest or dividends paid out by your funds (not reinvested). Set a fund's regular payouts under Edit and they show on the payouts calendar.</p></div>${list.length ? `<button data-a="distfor" data-id="">+ Log a payout</button>` : ''}</div>
     ${divFor !== null && page === 'funds' ? distForm() : ''}
     <div class="list">${ds.slice(0, 30).map(d => { const f = get(d.fund) || { name: '?' }; return `<div class="item row"><div style="min-width:0"><b class="ellip" style="display:block">${esc(f.name)}</b><span class="mute">${fd(d.date)}</span></div><div class="row"><span class="num"><b>${N(d.amount)}</b> <span class="mute">${E(d.amount)}</span></span><button class="link bad" data-a="del" data-id="${esc(d.id)}" aria-label="Delete this payout">✕</button></div></div>`; }).join('') || '<p class="empty">No payouts logged yet.</p>'}</div>
   </section>`;
@@ -369,6 +439,7 @@ function fundCard(x, ds) {
     <div class="row"><div style="min-width:0"><h3>${esc(x.name)}</h3><p class="mute">${esc(x.type || 'Fund')}</p></div><button class="link" data-a="edit" data-k="fund" data-id="${esc(x.id)}">Edit</button></div>
     <div style="margin-top:8px">${provChip(x.manager)}</div>
     <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div><small>Unit price</small><b class="num">${N2(x.px)}</b><small>${x.pxDate ? fds(x.pxDate) : ''}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div>${paid ? `<div><small>Payouts</small><b class="num">${N(paid)}</b></div>` : ''}</div>
+    ${(() => { const nx = fundPlan(x, addDays(today(), -120), addDays(today(), 800)).find(o => !o.got); return nx ? `<div class="alert soonbar"><span class="dot" style="background:${esc(x.color || ASSETS.funds.color)}"></span><div>Pays every ${PAY_EVERY[x.payEvery] || x.payEvery + ' months'}. Next: <b>${fd(nx.date)}</b>${nx.amt ? ', about <b class="num">' + N(nx.amt) + '</b>' : ''}</div></div>` : ''; })()}
     ${priceFor === x.id ? priceForm(x, 'fund') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">Update price</button><button class="small" data-a="distfor" data-id="${esc(x.id)}">Log payout</button></div>`}
   </article>`;
 }
@@ -379,6 +450,8 @@ function fundForm(x) {
     <div class="two"><div><label for="g-m">Fund company</label><select id="g-m" name="manager">${provOpts(s.manager, ['fund', 'bank'])}</select></div><div><label for="g-t">Type</label><select id="g-t" name="type">${['Money market', 'Fixed income', 'Equity', 'Balanced', 'Dollar fund', 'Other'].map(t => `<option${t === s.type ? ' selected' : ''}>${t}</option>`).join('')}</select></div></div>
     <div class="three"><div><label for="g-q">Units</label><input id="g-q" name="qty" inputmode="decimal" required value="${s.qty}"></div><div><label for="g-a">Average paid per unit (₦)</label><input id="g-a" name="avg" inputmode="decimal" required value="${s.avg}"></div><div><label for="g-p">Unit price now (₦)</label><input id="g-p" name="px" inputmode="decimal" required value="${s.px}"></div></div>
     <p class="mute" style="margin-top:6px">Money market funds usually stay at ₦1 or ₦100 a unit and grow by adding units: update the units when your statement comes.</p>
+    <h3 style="margin-top:16px">Regular payouts</h3><p class="mute">If the fund pays out (not reinvests), each payout shows on the payouts calendar on its date. Tick it when it lands.</p>
+    <div class="three"><div><label for="g-e">Pays out</label><select id="g-e" name="payEvery"><option value="0">Doesn't pay out</option>${Object.entries(PAY_EVERY).map(([k, n]) => `<option value="${k}"${+k === +(s.payEvery || 0) ? ' selected' : ''}>Every ${n}</option>`).join('')}</select></div><div><label for="g-nx">Next payout date</label><input id="g-nx" type="date" name="payNext" value="${esc(s.payNext || '')}"></div><div><label for="g-pa">About how much (₦)</label><input id="g-pa" name="payAmt" inputmode="decimal" value="${s.payAmt || ''}" placeholder="optional"></div></div>
     ${colorPick(s.color)}
     <div class="gap"></div><div class="row start wrap"><button class="pri">Save</button><button type="button" data-a="cancel">Cancel</button>${x ? `<button type="button" class="link bad" data-a="del" data-id="${esc(x.id)}">Delete fund</button>` : ''}</div>
   </form>`;
@@ -451,7 +524,7 @@ function discCard(k, x) {
     <div class="row"><div class="row start" style="min-width:0">${provLogo(isCP ? x.issuer : x.provider, 'lg')}<div style="min-width:0"><h3>${esc(x.name)}</h3><p class="mute num">${x.rate}% discount · ${x.days} days${isCP && x.provider ? ' · via ' + esc(prov(x.provider).name) : ''}</p></div></div><button class="link" data-a="edit" data-k="${k}" data-id="${esc(x.id)}">Edit</button></div>
     <div class="kv"><div><small>Paid</small><b class="num">${N(x.cost)}</b><small>${fds(x.issue)}</small></div><div><small>Back at maturity</small><b class="num">${N(x.face)}</b><small>${fd(x.mat)}</small></div><div style="background:${ASSETS[k].soft}"><small>Interest</small><b class="num">${N(x.disc)}</b><small>${x.yld.toFixed(1)}% true yield</small></div><div><small>${x.matured ? 'Status' : 'Days left'}</small><b class="num">${x.matured ? 'Paid out' : x.left}</b><small>${x.matured ? E(x.disc) + ' earned' : E(x.value) + ' now'}</small></div></div>
     <div class="bar" style="--c:${esc(c)}"><i style="width:${Math.round(x.prog * 100)}%"></i></div>
-    ${x.matured ? `<div class="row start" style="margin-top:12px"><button class="small" data-a="roll" data-k="${k}" data-id="${esc(x.id)}">Roll over</button><button class="small link bad" data-a="del" data-id="${esc(x.id)}">Remove</button></div>` : ''}
+    ${x.matured ? `<div class="row start wrap" style="margin-top:12px">${x.got ? '<span class="pill done">✓ Money received</span>' : `<button class="small pri" data-a="recv" data-k="${k}" data-id="${esc(x.id)}">Mark received</button>`}<button class="small" data-a="roll" data-k="${k}" data-id="${esc(x.id)}">Roll over</button><button class="small link bad" data-a="del" data-id="${esc(x.id)}">Remove</button></div>` : ''}
   </article>`;
 }
 function discForm(k, x) {
@@ -493,7 +566,7 @@ function settingsView() {
     ${edit && edit.k === 'prov' && edit.id === 'new' ? provForm(null) : ''}
     <div class="grid3">${list.map(p => edit && edit.k === 'prov' && edit.id === p.id ? provForm(p) : `<div class="card flat"><div class="row"><div class="row start" style="min-width:0">${logo(p.name, provPic(p), p.color, 'lg')}<div style="min-width:0"><h3 class="ellip">${esc(p.name)}</h3><p class="mute">${esc(PROV_TYPES[p.type] || '')}</p></div></div><button class="link" data-a="edit" data-k="prov" data-id="${esc(p.id)}">Edit</button></div></div>`).join('') || '<div class="card flat"><p class="empty">No providers yet.</p></div>'}</div>
   </section>
-  <section class="card flat"><h2>Prices</h2><p style="margin-top:6px">Share and fund prices are typed in by you (Update price on each holding) and keep their date. Automatic NGX prices are possible later with a free ngnmarket.com key and a small server job; fund prices are only published weekly by the SEC.</p></section>`;
+  <section class="card flat"><h2>Prices</h2><p style="margin-top:6px">${SYNC ? `Share prices come live from <a href="https://ngnmarket.com" target="_blank" rel="noopener">NGN Market</a>: a server job checks every 20 minutes while the NGX is open, and its key stays on the server. A share uses the price you typed when there's no live price, or when you switch live off for it (Edit). ${LIVE.status && LIVE.status.ran_at ? 'Last check ' + esc(timeOf(LIVE.status.ran_at)) + (LIVE.status.ok ? ', ' + LIVE.status.count + ' NGX prices.' : ': ' + esc(LIVE.status.note || 'failed') + '.') : ''}` : 'Share prices are typed in by you, because sync is off on this device.'} Fund prices are typed in by you; the SEC only publishes them weekly.</p>${SYNC ? '<div class="gap"></div><button class="small" data-a="livenow">Check prices now</button>' : ''}</section>`;
 }
 let provDraftLogo = null;
 function provForm(p) {
@@ -520,9 +593,11 @@ function loadSample() {
   const sh = [['ZENITHBANK', 'Zenith Bank', ms, 4000, 36.2, 48.5, '#FF5A36'], ['GTCO', 'Guaranty Trust Holding', si, 2500, 44.8, 58.9, '#FFC23D'], ['MTNN', 'MTN Nigeria', si, 300, 248, 229.5, '#FFE14D'], ['DANGCEM', 'Dangote Cement', cs, 150, 405, 462, '#9BD94A'], ['UBA', 'United Bank for Africa', cs, 5000, 21.7, 26.4, '#36C5F0'], ['NESTLE', 'Nestlé Nigeria', ms, 25, 1180, 1045, '#FF7EB6'], ['SEPLAT', 'Seplat Energy', ms, 40, 3650, 4980, '#00B3A4']];
   for (const [sym, name, broker, qty, avg, px, color] of sh) put(KINDS.share, 'ng-s-' + sym, { sym, name, broker, qty, avg, px, pxDate: pd, color, sample: true });
   const dv = [['2026-03-18', 'SEPLAT', 70], ['2026-04-22', 'UBA', 2], ['2026-04-28', 'GTCO', 2.8], ['2026-05-14', 'ZENITHBANK', 4], ['2026-05-29', 'DANGCEM', 30], ['2026-06-19', 'SEPLAT', 70], ['2026-09-11', 'UBA', 1], ['2026-09-17', 'SEPLAT', 70], ['2026-10-09', 'GTCO', 1], ['2026-10-15', 'ZENITHBANK', 1], ['2026-12-12', 'SEPLAT', 70]];
+  put(KINDS.div, 'ng-d-samplenext', { share: 'ng-s-ZENITHBANK', date: addDays(today(), 12), per: 0.3, amount: 0.3 * 4000, got: false, sample: true });
   dv.forEach(([date, sym, per], i) => { const s = sh.find(x => x[0] === sym); put(KINDS.div, 'ng-d-sample' + i, { share: 'ng-s-' + sym, date, per, amount: per * s[3], sample: true }); });
   const fu = [['ARM Money Market Fund', arm, 'Money market', 3500, 100, 100, '#C6F432'], ['ARM Fixed Income Fund', arm, 'Fixed income', 1200, 128.4, 141.1, '#7ED957'], ['Stanbic IBTC Money Market Fund', sa, 'Money market', 250000, 1, 1, '#36C5F0'], ['Stanbic IBTC Nigerian Equity Fund', sa, 'Equity', 900, 182, 236.5, '#3D7BFF'], ['United Capital Balanced Fund', uc, 'Balanced', 2000, 64.2, 71.9, '#FF7EB6']];
-  fu.forEach(([name, manager, type, qty, avg, px, color], i) => put(KINDS.fund, 'ng-f-sample' + i, { name, manager, type, qty, avg, px, pxDate: pd, color, sample: true }));
+  const plans = { 0: [1, '2026-12-28', 5950], 1: [3, '2026-12-28', 3100], 2: [1, '2026-12-28', 4250], 4: [6, '2026-12-28', 2400] };
+  fu.forEach(([name, manager, type, qty, avg, px, color], i) => { const pl = plans[i] || [0, '', 0]; put(KINDS.fund, 'ng-f-sample' + i, { name, manager, type, qty, avg, px, pxDate: pd, color, payEvery: pl[0], payNext: pl[1], payAmt: pl[2], sample: true }); });
   for (let m = 1; m <= 11; m++) { const d = `2026-${pad(m)}-28`; put(KINDS.dist, 'ng-x-a' + m, { fund: 'ng-f-sample0', date: d, amount: 5950, sample: true }); put(KINDS.dist, 'ng-x-s' + m, { fund: 'ng-f-sample2', date: d, amount: 4250, sample: true }); if (m % 3 === 0) put(KINDS.dist, 'ng-x-f' + m, { fund: 'ng-f-sample1', date: d, amount: 3100, sample: true }); if (m % 6 === 0) put(KINDS.dist, 'ng-x-u' + m, { fund: 'ng-f-sample4', date: d, amount: 2400, sample: true }); }
   const bo = [['FGN Savings Bond Mar 2028', 500000, 17.5, 2, '2026-03-11', '#3D7BFF'], ['FGN Savings Bond Sep 2028', 300000, 18.25, 3, '2025-09-10', '#36C5F0'], ['FGN Savings Bond Jun 2027', 200000, 16.75, 2, '2025-06-11', '#7E5BEF']];
   bo.forEach(([name, face, rate, years, issue, color], i) => { const b = { name, provider: dmo, face, rate, years, issue, color, sample: true, got: {} }; coupons(b).forEach(c => { if (c.past) b.got[c.i] = true; }); if (i === 0) delete b.got[3]; put(KINDS.bond, 'ng-b-sample' + i, b); });
@@ -568,6 +643,14 @@ document.addEventListener('click', e => {
     if (got[i]) delete got[i]; else got[i] = true;
     const { id: _, ...rest } = bd; put(KINDS.bond, id, { ...rest, got }); toast(got[i] ? 'Coupon marked as received' : 'Coupon unticked'); render();
   }
+  else if (a === 'recv') {
+    const k = b.dataset.k, x = get(id); if (!x) return; const { id: _, ...rest } = x;
+    if (k === 'div') { put(KINDS.div, id, { ...rest, got: true }); toast('Dividend marked as received'); }
+    else if (k === 'bills' || k === 'cps') { put(k === 'cps' ? KINDS.cp : KINDS.bill, id, { ...rest, got: true }); toast('Marked as received'); }
+    else if (k === 'plan') { const date = b.dataset.date; put(KINDS.dist, 'ng-x-' + uid(), { fund: id, date, amount: x.payAmt || 0, plan: id + '@' + date }); toast(x.payAmt ? 'Payout logged. Change the amount on Funds if it differed.' : 'Payout ticked. Add the amount on Funds.'); }
+    render();
+  }
+  else if (a === 'livenow') refreshLive(b);
   else if (a === 'tenor') { const f = b.closest('form'); f.days.value = id; f.querySelectorAll('[data-a=tenor]').forEach(x => x.classList.toggle('on', x === b)); }
   else if (a === 'roll') { const x = get(id); if (!x) return; const { id: _, ...rest } = x; edit = { k: b.dataset.k, id: 'new' }; render(); const f = document.querySelector('form[data-f=disc]'); if (f) { const m = matOf(x); f.name.value = x.name; f.face.value = x.face; f.rate.value = x.rate; f.days.value = x.days; f.issue.value = m; if (f.provider) f.provider.value = x.provider || ''; if (f.issuer) f.issuer.value = x.issuer || ''; f.scrollIntoView({ block: 'start' }); } }
   else if (a === 'del') {
@@ -577,7 +660,7 @@ document.addEventListener('click', e => {
     if (r && r.kind === KINDS.fund) for (const d of dists().filter(d => d.fund === id)) del(d.id);
     del(id); edit = null; toast('Deleted'); render();
   }
-  else if (a === 'sample') { loadSample(); fresh = true; go('home'); toast('Sample portfolio loaded'); }
+  else if (a === 'sample') { loadSample(); fresh = true; go('home'); toast('Sample portfolio loaded'); pullLive(); }
   else if (a === 'unsample') { let n = 0; for (const r of Object.values(recs)) if (!r.deleted && r.data && r.data.sample) { del(r.id); n++; } toast(n ? 'Sample data removed' : 'No sample data'); render(); }
   else if (a === 'fetchrate') fetchRate(false);
   else if (a === 'backup') download('naira-backup-' + today() + '.json', JSON.stringify(Object.values(recs).filter(r => !r.deleted).map(({ id, kind, data }) => ({ id, kind, data }))));
@@ -615,11 +698,13 @@ document.addEventListener('submit', async e => {
   const old = id ? (get(id) || {}) : {}; const { id: _o, ...base } = old;
   if (k === 'share') {
     const rec = { ...base, sym: d.sym.trim().toUpperCase().slice(0, 16), name: d.name.trim().slice(0, 60), broker: d.broker, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color };
+    if (SYNC) rec.live = !!d.live;
     if (!base.px || base.px !== rec.px) rec.pxDate = today();
-    put(KINDS.share, id || 'ng-s-' + uid(), rec); edit = null; toast('Saved');
+    put(KINDS.share, id || 'ng-s-' + uid(), rec); edit = null; toast('Saved'); pullLive();
   }
   else if (k === 'fund') {
-    const rec = { ...base, name: d.name.trim().slice(0, 80), manager: d.manager, type: d.type, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color };
+    const rec = { ...base, name: d.name.trim().slice(0, 80), manager: d.manager, type: d.type, qty: num(d.qty), avg: num(d.avg), px: num(d.px), color: d.color || base.color, payEvery: +d.payEvery || 0, payNext: d.payNext || '', payAmt: num(d.payAmt) };
+    if (rec.payEvery && !rec.payNext) { toast('Add the next payout date'); return; }
     if (!base.px || base.px !== rec.px) rec.pxDate = today();
     put(KINDS.fund, id || 'ng-f-' + uid(), rec); edit = null; toast('Saved');
   }
@@ -630,7 +715,7 @@ document.addEventListener('submit', async e => {
   else if (k === 'div') {
     const s = get(d.share); const per = num(d.per), amount = num(d.amount) || per * (s ? s.qty : 0);
     if (!amount) { toast('Type the amount per share or the total'); return; }
-    put(KINDS.div, 'ng-d-' + uid(), { share: d.share, date: d.date, per: per || null, amount }); divFor = null; toast('Dividend logged');
+    put(KINDS.div, 'ng-d-' + uid(), { share: d.share, date: d.date, per: per || null, amount, got: !d.coming }); divFor = null; toast(d.coming ? 'Added to the payouts calendar' : 'Dividend logged');
   }
   else if (k === 'dist') { const amount = num(d.amount); if (!amount) return; put(KINDS.dist, 'ng-x-' + uid(), { fund: d.fund, date: d.date, amount }); divFor = null; toast('Payout logged'); }
   else if (k === 'bond') {
@@ -656,10 +741,11 @@ document.addEventListener('submit', async e => {
 async function startSession(u) {
   user = u; storeKey = 'naira-' + u.id; loadLocal(); render();
   try { await pull(); } catch (e) { console.warn(e); setSync(navigator.onLine === false ? 'offline' : 'error'); }
-  render(); sync(); dailyRate();
+  render(); sync(); dailyRate(); pullLive();
 }
 function dailyRate() { const s = S(); if (s.rateAuto && s.rateDate !== today() && navigator.onLine !== false) fetchRate(true); }
 async function start() {
+  loadLive();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
   if (!SYNC) { loadLocal(); render(); dailyRate(); return; }
   sb.auth.onAuthStateChange((ev, session) => {
@@ -669,7 +755,8 @@ async function start() {
   });
   const { data } = await sb.auth.getSession();
   if (data.session) await startSession(data.session.user); else render();
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { sync(); pullLive(); } });
+  setInterval(() => { if (document.visibilityState === 'visible') pullLive(); }, 5 * 60000);
   window.addEventListener('online', () => sync());
   setInterval(() => { if (document.visibilityState === 'visible') sync(); }, 60000);
 }

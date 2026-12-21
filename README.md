@@ -39,10 +39,20 @@ A second Home Screen app at `/naira/` (https://grahamokojie1.github.io/pots-mone
 Same login and Supabase table as Pots: its records have kinds starting `ng-` and Pots ignores them.
 
 - **Overview**: total in naira and euro, value per type, 3D allocation doughnut, income received per month, coupons and maturities in the next 90 days, value per provider.
-- **Shares**: holdings per stockbroker, paid vs worth today, update price, dividends.
-- **Mutual funds**: funds per fund company, unit prices, payouts.
+- **Shares**: holdings per stockbroker, paid vs worth today, **live NGX prices** (with your typed price as backup), dividends, including declared dividends that show on their payment date.
+- **Mutual funds**: funds per fund company, unit prices (typed; the SEC only publishes weekly), payouts, and regular payout schedules (every month, 3, 6 or 12 months).
 - **Savings bonds**: FGN savings bonds with quarterly coupons worked out from the settlement date; tick each coupon when it lands.
 - **Treasury bills** and **Commercial papers**: discount, true yield, days left, maturity ladder, roll over.
 - **Settings**: €/₦ rate (typed, or fetched daily from ExchangeRate-API), providers with logos, backup and restore, sample portfolio.
+
+- **Payouts calendar** (Overview): every dividend, fund payout, coupon and T-bill/CP maturity from the dates you entered, due now and in the next 90 days. Tap **Received** when the money lands. No bank connection.
+
+### Live share prices
+
+- `supabase/functions/ngx-prices`: edge function that copies all NGX prices from [NGN Market](https://ngnmarket.com) (free API plan) into the table `ng_prices`. It refuses to call NGN Market more than once every 15 minutes in trading hours (6 hours outside them), so the free 3,000 calls a month can't run out.
+- `supabase/migrations/20261221_ngx_prices.sql`: the `ng_prices` and `ng_price_status` tables (read-only for signed-in users).
+- `supabase/migrations/20261221_ngx_prices_schedule.sql`: pg_cron runs the function every 20 minutes, Mon to Fri 09:00 to 16:00 Lagos time (about 500 calls a month).
+- The API key is a Supabase secret named `NGNMARKET_API_KEY` (Edge Functions › Secrets). It is never in the app or this repo.
+- Deploy the function with JWT checking off (`supabase functions deploy ngx-prices --no-verify-jwt`).
 
 Bump `VERSION` in `naira/sw.js` when Naira files change.
