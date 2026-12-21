@@ -37,3 +37,5 @@ create policy "ng price status read" on public.ng_price_status
 
 revoke all on public.ng_prices, public.ng_price_status from anon, authenticated;
 grant select on public.ng_prices, public.ng_price_status to authenticated;
+-- The price job writes with the service role; new tables no longer grant it by default.
+grant select, insert, update, delete on public.ng_prices, public.ng_price_status to service_role;
