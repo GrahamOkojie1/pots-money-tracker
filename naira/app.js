@@ -290,6 +290,8 @@ function logo(name, pic, color, size = '') {
   const letters = esc(String(name || '?').replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?');
   return `<span class="logo ${size}" style="background:${esc(color || '#E8E2D4')}">${letters}${pic ? `<img src="${esc(pic)}" alt="" referrerpolicy="no-referrer" onload="this.className='ok'" onerror="this.remove()">` : ''}</span>`;
 }
+// Company logos are files in naira/logos, named by NGX ticker. With no file for a ticker, the initials show.
+const shareLogo = x => logo(x.name || x.sym, 'logos/' + encodeURIComponent(String(x.sym || '').trim().toUpperCase()) + '.webp', x.color || ASSETS.shares.color, 'lg co');
 const provPic = p => p.logo || (p.site ? siteIcon(p.site) : '');
 const provLogo = (id, size) => { const p = prov(id); return logo(p.name, provPic(p), p.color, size); };
 const provChip = id => id ? `<span class="chip">${provLogo(id, 'sm')}<span class="ellip">${esc(prov(id).name)}</span></span>` : '<span class="mute">No provider</span>';
@@ -426,7 +428,7 @@ function sharesView() {
 }
 function shareCard(x) {
   return `<article class="card" style="border-top:10px solid ${esc(x.color || ASSETS.shares.color)}">
-    <div class="row"><div style="min-width:0"><h3>${esc(x.sym)}</h3><p class="mute ellip">${esc(x.name || '')}</p></div><button class="link" data-a="edit" data-k="share" data-id="${esc(x.id)}">Edit</button></div>
+    <div class="row"><div class="row start" style="min-width:0">${shareLogo(x)}<div style="min-width:0"><h3 class="ellip">${esc(x.sym)}</h3><p class="mute ellip">${esc(x.name || '')}</p></div></div><button class="link" data-a="edit" data-k="share" data-id="${esc(x.id)}">Edit</button></div>
     <div style="margin-top:8px">${provChip(x.broker)}</div>
     <div class="kv"><div><small>Units</small><b class="num">${x.qty.toLocaleString('en-GB')}</b></div><div${x.lv ? ' class="livecell"' : ''}><small>${x.lv ? '<span class="livetag">Live</span>' : 'Price'}</small><b class="num">${N2(x.px)}</b><small class="num">${x.lv ? (x.lv.chg != null ? `<span class="${pc(x.lv.chg)}">${P(x.lv.chg)}</span> today` : esc(timeOf(x.lv.at))) : (x.pxDate ? 'typed ' + fds(x.pxDate) : '')}</small></div><div><small>Value</small><b class="num">${N(x.value)}</b><small>${E(x.value)}</small></div><div><small>Gain</small><b class="num ${pc(x.pl)}">${P(x.plp)}</b><small class="num">${NS(x.pl)}</small></div></div>
     ${priceFor === x.id ? priceForm({ ...x, px: x.typedPx }, 'share') : `<div class="row start wrap" style="margin-top:12px"><button class="small" data-a="price" data-id="${esc(x.id)}">${x.lv ? 'Backup price' : 'Update price'}</button><button class="small" data-a="divfor" data-id="${esc(x.id)}">Add dividend</button></div>`}
