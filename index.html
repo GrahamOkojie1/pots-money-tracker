@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Pots</title>
 <meta name="description" content="Graham's euro expense tracker: payslip sorter, savings pots, budgets and treats.">
-<meta name="theme-color" content="#5b3df5">
+<meta name="theme-color" content="#06465c">
 <meta name="color-scheme" content="light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -14,17 +14,26 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-<div id="app"><div class="boot">Loading…</div></div>
+<body class="signed-out">
+<div class="stage">
+ <div class="ground" aria-hidden="true"><i id="g0" style="opacity:0"></i><i id="g1" style="background:linear-gradient(180deg,#06465c,#12857f)"></i></div>
+ <div class="topbar"><div class="brand">Pots</div><span id="tools" style="display:contents"></span></div>
+ <nav class="tabs" id="nav" aria-label="Sections"></nav>
+ <div class="head" id="head"></div>
+ <div class="view"><canvas id="gl" role="img" aria-label="3D view. The same figures are listed below."></canvas><div id="tags" aria-hidden="true"></div>
+  <button class="step" id="prev" data-a="jarstep" data-id="-1" aria-label="Previous pot" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button class="step" id="next" data-a="jarstep" data-id="1" aria-label="Next pot" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button></div>
+</div>
+<main class="panel" id="panel"><div class="boot">Loading…</div></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="config.js"></script>
 <script src="vendor/supabase.js"></script>
 <script src="chart3d.js"></script>
+<script src="look.js"></script>
 <script src="app.js"></script>
+<script type="module" src="pots3d.js"></script>
 </body>
 </html>
