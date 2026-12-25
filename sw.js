@@ -1,7 +1,9 @@
 // Offline support: keep the app's own files so it opens without signal.
 // Bump VERSION whenever the app files change so phones pick up the update.
-const VERSION = 'pots-v6';
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'vendor/supabase.js', 'chart3d.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
+const VERSION = 'pots-v7';
+const SHELL = ['./', 'index.html', 'base.css', 'styles.css', 'app.js', 'look.js', 'stage.js', 'pots3d.js', 'config.js', 'vendor/supabase.js', 'chart3d.js',
+  'vendor/three/three.module.min.js', 'vendor/three/three.core.min.js', 'vendor/three/RoomEnvironment.js', 'vendor/three/RoundedBoxGeometry.js',
+  'vendor/fonts/gabarito.woff2', 'vendor/fonts/reddit-sans.woff2', 'vendor/fonts/reddit-sans-ext.woff2', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
