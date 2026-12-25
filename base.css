@@ -26,11 +26,11 @@ a{color:inherit;font-weight:600}
 .topbar{position:relative;z-index:3;display:flex;align-items:center;gap:2px;padding:calc(env(safe-area-inset-top) + 12px) 14px 0 18px}
 .brand{font-family:var(--show);font-weight:var(--showw);font-size:22px;margin-right:auto;padding-right:8px;line-height:1}
 .act,.tool{border:0;cursor:pointer;min-height:44px;touch-action:manipulation}
-.act{padding:0 16px;border-radius:14px;font-weight:650;background:var(--act);color:var(--actink);white-space:nowrap;margin-left:6px}
+.act{padding:0 16px;border-radius:14px;font-weight:650;background:var(--act);color:var(--actink);white-space:nowrap;margin-left:6px;flex:none}
 .tool{width:44px;display:grid;place-items:center;background:none;padding:0;color:var(--on);border-radius:14px}
 .tool svg{width:23px;height:23px}
 .tool[aria-current]{background:rgb(255 255 255/.92);color:var(--ink)}
-.sync{font-size:13px;font-weight:600;padding:4px 10px;border-radius:9px;background:rgb(255 255 255/.86);color:var(--ink);white-space:nowrap}
+.sync{overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:600;padding:4px 10px;border-radius:9px;background:rgb(255 255 255/.86);color:var(--ink);white-space:nowrap}
 .sync.ok,.sync.busy{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
 .head{position:relative;z-index:2;padding:20px 18px 0;pointer-events:none}
 .head h1{font-size:18px;letter-spacing:0;font-weight:600;font-family:'Reddit Sans',sans-serif;line-height:1.3}

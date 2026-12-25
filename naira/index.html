@@ -5,26 +5,33 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Naira</title>
 <meta name="description" content="Graham's Nigerian investments: shares, mutual funds, savings bonds, treasury bills and commercial papers, in naira with euro equivalents.">
-<meta name="theme-color" content="#13161F">
+<meta name="theme-color" content="#f0720c">
 <meta name="color-scheme" content="light">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Naira">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" type="image/png" href="icons/icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../base.css">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
-<div id="app"><div class="boot">Loading…</div></div>
+<body class="signed-out">
+<div class="stage">
+ <div class="ground" aria-hidden="true"><i id="g0" style="opacity:0"></i><i id="g1" style="background:linear-gradient(180deg,#f0720c,#ffc04a)"></i></div>
+ <div class="topbar"><div class="brand">Naira</div><span id="tools" style="display:contents"></span></div>
+ <nav class="tabs" id="nav" aria-label="Sections"></nav>
+ <div class="head" id="head"></div>
+ <div class="view"><canvas id="gl" role="img" aria-label="3D view. The same figures are listed below."></canvas><div id="tags" aria-hidden="true"></div></div>
+</div>
+<main class="panel" id="panel"><div class="boot">Loading…</div></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="../config.js"></script>
 <script src="../vendor/supabase.js"></script>
 <script src="../chart3d.js"></script>
+<script src="../look.js"></script>
 <script src="app.js"></script>
+<script type="module" src="naira3d.js"></script>
 </body>
 </html>

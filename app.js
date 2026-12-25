@@ -307,14 +307,14 @@ const line = (a, b, name, small, right, rs = '', act = '') => `<${act ? 'button'
 const up = () => window.scrollTo({ top: 0, behavior: reduce.matches ? 'auto' : 'smooth' });
 
 function render() {
-  const out = SYNC && !user, panel = $('panel');
+  const out = SYNC && !user, panel = $('panel'), f = document.activeElement, tool = f && f.closest('#tools') ? f.dataset.id : '';
   document.body.classList.remove('signed-out', 'scene', 'tool-page');
   document.body.classList.add(out ? 'signed-out' : SCENES.includes(tab) ? 'scene' : 'tool-page');
   $('tools').innerHTML = out ? '' : `${syncBadge()}${[['charts', 'chart', 'Charts'], ['list', 'list', 'History'], ['settings', 'gear', 'Settings']].map(([k, i, n]) => `<button class="tool" data-a="tab" data-id="${k}" aria-label="${n}" ${tab === k ? 'aria-current="page"' : ''}>${svg(i)}</button>`).join('')}<button class="act" data-a="tab" data-id="add">Add<span class="wide-only"> spending</span></button>`;
   if (out) { destroyCharts(); ground(['#06465c', '#12857f']); $('head').innerHTML = ''; $('nav').innerHTML = ''; panel.innerHTML = loginView(); show3d(); return; }
   destroyCharts();
   // Keep the keyboard's place and any opened drawers when the figures refresh.
-  const f = document.activeElement, key = f && f.closest('#panel') && f.dataset.a && !f.dataset.sure ? ['a', 'id', 'v'].map(k => f.dataset[k]) : null;
+  const key = f && f.closest('#panel') && f.dataset.a && !f.dataset.sure ? ['a', 'id', 'v'].map(k => f.dataset[k]) : null;
   const open = panel.dataset.tab === tab ? [...panel.querySelectorAll('details[open]>summary')].map(s => s.textContent) : [];
   const views = { home: homeView, pay: payView, pots: potsView, treats: treatsView, subs: subsView, add: addView, list: listView, settings: settingsView, charts: chartsView };
   if (!SCENES.includes(tab)) ground(['#06465c', '#12857f']);
@@ -324,6 +324,7 @@ function render() {
   const navFocus = f && f.closest('#nav') ? f.dataset.id : '';
   $('nav').innerHTML = NAV.map(([k, n]) => `<button data-a="tab" data-id="${k}" ${tab === k ? 'aria-current="page"' : ''}>${svg(k)}${n}</button>`).join('');
   if (navFocus) $('nav').querySelector(`[data-id="${navFocus}"]`)?.focus({ preventScroll: true });
+  if (tool) $('tools').querySelector(`[data-id="${tool}"]`)?.focus({ preventScroll: true });
   if (tab !== 'pots') $('prev').hidden = $('next').hidden = true;
   if (tab === 'charts') drawCharts();
   if (tab === 'subs' && subMode === 'hustles') drawHustleCharts();
