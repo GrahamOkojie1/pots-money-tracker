@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en-IE">
+<head>
+<meta charset="utf-8">
+<title>Pots, 3D prototype</title>
+<meta name="claude:search" content="Clickable prototype of a euro budget and savings tracker app. Savings show as 3D glass jars filled with bands of coloured sand, one band per month. Drag, tap and pour money in, sort a payslip into accounts, stack up treats and turn a ring of subscriptions. Sample figures.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06465c">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;700&family=Reddit+Sans:wght@400..700&display=swap">
+<style>
+:root{--page:#eefaf3;--ink:#0a2f3d;--soft:#416370;--wash:#d6eee3;--act:#ffcf3f;--actink:#0a2f3d;--show:'Gabarito',system-ui,sans-serif;--showw:700}
+/*BASE*/
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div class="stage">
+ <div class="ground" aria-hidden="true"><i id="g0"></i><i id="g1" style="background:linear-gradient(180deg,#06465c,#12857f 48%,#eefaf3)"></i></div>
+ <div class="bar"><div class="brand">Pots</div><button class="act" data-a="add">Add spending</button></div>
+ <nav id="nav" aria-label="Sections"></nav>
+ <div class="head" id="head"><h1>Left to spend in December</h1></div>
+ <div class="view"><canvas id="gl" role="img" aria-label="3D view. The same figures are listed below."></canvas><div id="tags" aria-hidden="true"></div>
+  <button class="step" id="prev" data-a="prev" aria-label="Previous jar" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button class="step" id="next" data-a="next" aria-label="Next jar" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button></div>
+</div>
+<main class="panel" id="panel"></main>
+<dialog id="sheet" aria-labelledby="sheett"><form method="dialog" id="addf"></form></dialog>
+<div id="say" role="status"></div>
+<script type="module">
+/*STAGE*/
+/*APP*/
+</script>
+</body>
+</html>

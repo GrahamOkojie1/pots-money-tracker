@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Naira, 3D prototype</title>
+<meta name="claude:search" content="Clickable prototype of an app for tracking Nigerian investments. Shares, mutual funds, savings bonds, treasury bills and commercial papers stand as 3D towers on a turntable. Tap a tower to spread it into single holdings, try a share price, tick payouts, switch between naira and euro. Sample figures.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ff8a24">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anybody:wght@700;800&family=Reddit+Sans:wght@400..700&display=swap">
+<style>
+:root{--page:#ffffff;--ink:#2a0f3d;--soft:#63506e;--wash:#f4edf6;--act:#2a0f3d;--actink:#ffffff;--show:'Anybody',system-ui,sans-serif;--showw:800}
+.head .fig{font-size:clamp(40px,12.4vw,84px)}
+@media(min-width:820px){.head .fig{font-size:clamp(52px,6vw,88px)!important}}
+.dots{display:flex;flex-wrap:wrap;gap:8px}
+.dots button,.dots span{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;font-weight:650;background:var(--wash)}
+.dots .got{background:linear-gradient(0deg,var(--a),var(--b));color:#fff}
+.dots .due{background:#ffcf3f}
+.duo{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:2px 14px;min-height:60px}
+.duo .c{width:20px;height:38px;border-radius:7px;background:linear-gradient(0deg,var(--a),var(--b))}
+.duo strong{font-weight:600;display:block;line-height:1.25}.duo small{font-size:14px;color:var(--soft)}.duo .go{min-height:44px;padding:0 14px;font-size:15px}
+/*BASE*/
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div class="stage">
+ <div class="ground" aria-hidden="true"><i id="g0"></i><i id="g1" style="background:linear-gradient(180deg,#ff8a24,#ffbf3f 50%,#ffffff)"></i></div>
+ <div class="bar"><div class="brand">Naira</div><button class="act" data-a="cur" id="cur">Show in euro</button></div>
+ <nav id="nav" aria-label="Sections"></nav>
+ <div class="head" id="head"><h1>Your investments in Nigeria</h1></div>
+ <div class="view"><canvas id="gl" role="img" aria-label="3D view. The same figures are listed below."></canvas><div id="tags" aria-hidden="true"></div></div>
+</div>
+<main class="panel" id="panel"></main>
+<div id="say" role="status"></div>
+<script type="module">
+/*STAGE*/
+/*APP*/
+</script>
+</body>
+</html>
