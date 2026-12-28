@@ -103,6 +103,18 @@ const DEFAULT_POTS = [
   { id: 'pot-car', name: 'Car insurance & maintenance', group: 'goal', bank: 'Monzo', target: 60000, by: '2027-12-31', color: '#9a5b00', tint: '#fff4dd', order: 13 },
   { id: 'pot-bday', name: 'Birthdays', group: 'goal', bank: 'Monzo', target: 30000, by: '2027-12-31', color: '#ae3ec9', tint: '#f8e8fc', order: 14 }
 ];
+// The 2027 savings challenge: 40 boxes, €10,000 in all. Tick one, in any order, each time that amount is saved.
+const BOXES = [
+  400, 400, 150, 350, 150,
+  250, 350, 350, 350, 400,
+  400, 400, 100, 100, 350,
+  400, 150, 250, 350, 250,
+  250, 100, 250, 100, 100,
+  250, 100, 150, 400, 150,
+  150, 350, 150, 150, 100,
+  400, 250, 350, 250, 100
+].map(v => v * 100);
+const BOXES_YEAR = 2027;
 const PALETTE = [['#5b3df5', '#ece8ff'], ['#0b6b62', '#ddf6f2'], ['#1a5bbf', '#e3eefe'], ['#2b8a3e', '#e3f6e6'], ['#b35c00', '#fff0dc'], ['#a8235a', '#ffe8ef'], ['#0c7cbf', '#e0f2fe'], ['#c42b20', '#ffe6e3'], ['#ae3ec9', '#f8e8fc'], ['#9a5b00', '#fff4dd']];
 
 /* Auto-categorise: learned rules first, then these keyword lists (Irish shops). */
@@ -275,15 +287,24 @@ function challengeInfo() {
   return { weeks, saved, total, dueSoFar, next, started: new Date() >= start };
 }
 
+// Each ticked box keeps the day it was ticked, so it lands in the right month. Record: challenge-2027 {done: {box: date}}.
+function boxInfo() {
+  const done = (get(BOXES_ID) || { done: {} }).done;
+  const boxes = BOXES.map((amt, i) => ({ n: i + 1, amt, date: done[i + 1] || '', done: !!done[i + 1] }));
+  const ticked = boxes.filter(b => b.done), total = BOXES.reduce((a, v) => a + v, 0), saved = ticked.reduce((a, b) => a + b.amt, 0);
+  const now = new Date(), y = now.getFullYear(), months = y < BOXES_YEAR ? 12 : y > BOXES_YEAR ? 0 : 12 - now.getMonth();
+  return { boxes, ticked, total, saved, left: total - saved, months };
+}
+
 function savingsTotals() {
   const ps = pots();
   const sav = ps.filter(p => p.group === 'savings'), goals = ps.filter(p => p.group === 'goal');
   const savTotal = sav.reduce((a, p) => a + potBalance(p), 0);
   const goalTotal = goals.reduce((a, p) => a + potBalance(p), 0);
-  const ch = challengeInfo();
+  const ch = challengeInfo(), bx = boxInfo();
   const ym = ymOf(today());
-  const thisMonth = live('move').filter(m => ymOf(m.date) === ym).reduce((a, m) => a + m.amt, 0) + ch.weeks.filter(w => w.done && ymOf(w.date) === ym).reduce((a, w) => a + w.amt, 0);
-  return { sav, goals, savTotal, goalTotal, ch, total: savTotal + goalTotal + ch.saved, thisMonth };
+  const thisMonth = live('move').filter(m => ymOf(m.date) === ym).reduce((a, m) => a + m.amt, 0) + ch.weeks.filter(w => w.done && ymOf(w.date) === ym).reduce((a, w) => a + w.amt, 0) + bx.ticked.filter(b => ymOf(b.date) === ym).reduce((a, b) => a + b.amt, 0);
+  return { sav, goals, savTotal, goalTotal, ch, bx, total: savTotal + goalTotal + ch.saved + bx.saved, thisMonth };
 }
 
 function daysToPayday() {
@@ -334,13 +355,16 @@ function render() {
 function softRender() { const a = document.activeElement; if (a && a.matches('input,select,textarea') && a.closest('main')) return; render(); }
 
 /* ---------- what the 3D view shows (drawn by pots3d.js) ---------- */
-const CHALLENGE = 'challenge';
-// Every jar on the shelf: the pots, then the 52-week challenge. Each band of sand is a month.
+const CHALLENGE = 'challenge', BOXES_ID = 'challenge-2027';
+const CHALLENGE_LOOK = { [CHALLENGE]: ['#7a5a00', '#ffe65e'], [BOXES_ID]: ['#8a1538', '#ffbf73'] };
+// Every jar on the shelf: the pots, then the 52-week and 2027 challenges. Each band of sand is a month.
 function jarList() {
   const list = pots().map(p => { const bal = potBalance(p), rows = bandRows(p.opening ? [{ name: 'Balance on ' + shortDate(p.openingDate || today()), amt: p.opening }] : [], moves(p.id)); return { p, id: p.id, name: p.name, color: p.color, goal: p.group === 'goal', bal, rows, cap: p.group === 'goal' && p.target ? p.target : roundUp(bal) }; });
   const ch = challengeInfo();
-  list.push({ id: CHALLENGE, name: '52 weeks', color: '#1f9d55', goal: true, bal: ch.saved, rows: bandRows([], ch.weeks.filter(w => w.done)), cap: ch.total || 1, ch });
-  return list.map(j => { const [a, b] = j.id === CHALLENGE ? ['#7a5a00', '#ffe65e'] : pair(j.color); return { ...j, a, b }; });
+  list.push({ id: CHALLENGE, name: '52 weeks', color: '#1f9d55', goal: true, bal: ch.saved, rows: bandRows([], ch.weeks.filter(w => w.done)), cap: ch.total || 1, kind: 'Weekly challenge' });
+  const bx = boxInfo();
+  list.push({ id: BOXES_ID, name: '2027 challenge', color: '#8a1538', goal: true, bal: bx.saved, rows: bandRows([], bx.ticked), cap: bx.total, kind: '40 boxes, any order' });
+  return list.map(j => { const [a, b] = CHALLENGE_LOOK[j.id] || pair(j.color); return { ...j, a, b }; });
 }
 // A savings account has no target, so its jar fills towards the next round number.
 const roundUp = c => [10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000, 10000000, 50000000].find(v => v >= c * 1.12) || c * 1.2;
@@ -485,16 +509,21 @@ function payView() {
 /* ---------- Pots ---------- */
 const longDate = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-IE', { day: 'numeric', month: 'short', year: 'numeric' });
 function potsView() {
-  const js = jarList(), j = jarSel(js), i = js.indexOf(j), p = j.p, tot = savingsTotals(), ch = tot.ch;
+  const js = jarList(), j = jarSel(js), i = js.indexOf(j), p = j.p, tot = savingsTotals(), ch = tot.ch, bx = tot.bx, isBoxes = j.id === BOXES_ID;
   potSel = j.id; $('prev').hidden = i === 0; $('next').hidden = i === js.length - 1;
   ground([j.a, mix(j.a, j.b, .5) + ' 46%', mix(j.b, PAGE, .45) + ' 80%', PAGE]);
   const left = Math.max(0, (p?.target || 0) - j.bal), ml = p ? monthsLeft(p.by) : 0, isGoal = !!(p && j.goal && p.target);
-  head(p ? `${p.name}${p.bank ? ', ' + p.bank : ''}` : '52-week savings challenge', fmt(j.bal), !p ? `of ${fmt(ch.total)}, one week at a time` : isGoal ? `${Math.round(pct(j.bal, p.target) * 100)}% of ${fmt(p.target)}` : `The jar fills up at ${fmt0(j.cap)}`);
+  head(p ? `${p.name}${p.bank ? ', ' + p.bank : ''}` : isBoxes ? '2027 savings challenge' : '52-week savings challenge', fmt(j.bal), isBoxes ? `${bx.ticked.length} of ${bx.boxes.length} boxes, ${fmt(bx.left)} to go` : !p ? `of ${fmt(ch.total)}, one week at a time` : isGoal ? `${Math.round(pct(j.bal, p.target) * 100)}% of ${fmt(p.target)}` : `The jar fills up at ${fmt0(j.cap)}`);
   const undoable = undo && undo.pot === j.id && get(undo.id);
   const main = p ? `<section><h2>Pour money in</h2>
       <div class="btns">${[2, 10, 20, 50].map((v, k) => `<button class="${k === 2 ? 'go' : 'alt'}" data-a="pour" data-id="${esc(p.id)}" data-v="${v}">€${v}</button>`).join('')}<button class="alt" data-a="undomove" ${undoable ? '' : 'disabled'}>Undo</button></div>
       <form data-f="move" data-id="${esc(p.id)}"><div class="movegrid"><input name="amt" inputmode="decimal" placeholder="Any amount, €" aria-label="Amount" required autocomplete="off"><button class="alt" name="dir" value="in">Add</button><button class="alt" name="dir" value="out">Take out</button></div></form>
       ${isGoal ? `<p class="quiet">${!left ? 'This goal is reached.' : p.by ? `${fmt(Math.ceil(left / ml))} a month reaches ${fmt(p.target)} by ${esc(longDate(p.by))}.` : `${fmt(left)} to go.`}</p>` : ''}</section>`
+    : isBoxes ? `<section><div class="top"><h2>${bx.left ? `${Math.floor(pct(bx.saved, bx.total) * 100)}% of ${fmt0(bx.total)}` : 'All 40 boxes done'}</h2><span class="quiet">${bx.ticked.length} of ${bx.boxes.length} boxes</span></div>
+      <div class="meter" style="--a:${j.a};--b:${j.b}"><i style="width:${pct(bx.saved, bx.total) * 100}%"></i></div>
+      <div class="pair"><div><span>Saved so far</span><span class="fig">${fmt(bx.saved)}</span></div><div><span>Remaining</span><span class="fig">${fmt(bx.left)}</span></div></div>
+      <p class="quiet">Tap a box each time you save that amount, in any order. Tap it again to undo.${bx.left && bx.months ? ` About ${fmt0(Math.ceil(bx.left / bx.months / 100) * 100)} a month finishes it by the end of ${BOXES_YEAR}.` : ''}</p>
+      <div class="weeks boxes">${bx.boxes.map(b => `<button data-a="box" data-id="${b.n}" class="${b.done ? 'done' : ''}" aria-pressed="${b.done}" aria-label="Box ${b.n}, ${fmt0(b.amt)}${b.done ? ', saved ' + esc(shortDate(b.date)) : ''}"><b>${fmt0(b.amt)}</b>${b.done ? esc(shortDate(b.date)) : ''}</button>`).join('')}</div></section>`
     : `<section><div class="top"><h2>${!ch.started ? 'Starts ' + esc(longDate(S().challenge.start)) : ch.saved >= ch.dueSoFar ? 'On track' : fmt(ch.dueSoFar - ch.saved) + ' behind'}</h2><span class="quiet">${fmt(ch.total - ch.saved)} to go</span></div>
       <p class="quiet">Week 1 is ${fmt(S().challenge.step)}, then ${fmt(S().challenge.step)} more each week. Tap a week when you've put it aside.${ch.next ? ` Next is week ${ch.next.n}, ${fmt(ch.next.amt)} on ${esc(shortDate(ch.next.date))}.` : ''}</p>
       <div class="weeks">${ch.weeks.map(w => `<button data-a="week" data-id="${w.n}" class="${w.done ? 'done' : w.due ? 'due' : ''}" aria-pressed="${w.done}" aria-label="Week ${w.n}, ${fmt(w.amt)}, ${shortDate(w.date)}"><b>${w.n}</b>${fmt0(w.amt)}</button>`).join('')}</div></section>`;
@@ -502,8 +531,8 @@ function potsView() {
   ${p && !pots().some(x => x.opening) ? '<div class="alert">First time here? Open each pot, tap Edit this pot and type its current balance. From then on the app keeps the running total for you.</div>' : ''}
   ${j.rows.length ? `<section><h2>Each band is a month</h2><div class="rows">${j.rows.map((r, k) => { const c = bandColor(j, k); return line(c, c, r.name, '', r.amt < 0 ? signed(r.amt) : fmt(r.amt), r.amt < 0 ? 'taken out' : ''); }).reverse().join('')}</div></section>` : p ? '<section><h2>Nothing in yet</h2><p class="quiet">Pour some in, or type the balance it already has.</p></section>' : ''}
   ${p ? editing === p.id ? potEditor(p, moves(p.id)) : `<div class="btns"><button class="alt" data-a="editpot" data-id="${esc(p.id)}">Edit this pot</button></div>` : ''}
-  <section><div class="top"><h2>All jars</h2><span class="fig">${fmt(tot.total)}</span></div><p class="quiet">${fmt(tot.savTotal)} in savings accounts, ${fmt(tot.goalTotal)} of ${fmt(tot.goals.reduce((a, x) => a + (x.target || 0), 0))} for goals.</p>
-    <div class="rows">${js.map(x => line(x.a, x.b, x.name, x.p ? x.p.bank || (x.goal ? 'Goal' : 'Savings account') : 'Weekly challenge', fmt(x.bal), x.goal && x.cap ? 'of ' + fmt(x.p ? x.p.target : x.cap) : '', `data-a="jar" data-id="${esc(x.id)}" aria-pressed="${x === j}"`)).join('')}</div></section>
+  <section><div class="top"><h2>All jars</h2><span class="fig">${fmt(tot.total)}</span></div><p class="quiet">${fmt(tot.savTotal)} in savings accounts, ${fmt(tot.goalTotal)} of ${fmt(tot.goals.reduce((a, x) => a + (x.target || 0), 0))} for goals${ch.saved + bx.saved ? `, ${fmt(ch.saved + bx.saved)} from challenges` : ''}.</p>
+    <div class="rows">${js.map(x => line(x.a, x.b, x.name, x.p ? x.p.bank || (x.goal ? 'Goal' : 'Savings account') : x.kind, fmt(x.bal), x.goal && x.cap ? 'of ' + fmt(x.p ? x.p.target : x.cap) : '', `data-a="jar" data-id="${esc(x.id)}" aria-pressed="${x === j}"`)).join('')}</div></section>
   <form data-f="newpot"><details><summary>Add a pot</summary>
     <label for="np">Name</label><input id="np" name="name" required>
     <div class="two"><div><label for="ng">Type</label><select id="ng" name="group"><option value="savings">Savings account</option><option value="goal">Goal with a target</option></select></div><div><label for="nb">Bank</label><input id="nb" name="bank"></div></div>
@@ -982,6 +1011,7 @@ const paidInFor = m => { const p = live('payslip').find(p => p.month === m); ret
 // Balance of a pot at the end of a month; null before its starting balance was typed.
 const potBalanceAt = (p, end) => (p.openingDate || '') > end ? null : (p.opening || 0) + moves(p.id).filter(m => m.date <= end).reduce((a, m) => a + m.amt, 0);
 const challengeAt = end => challengeInfo().weeks.filter(w => w.done && w.date <= end).reduce((a, w) => a + w.amt, 0);
+const boxesAt = end => boxInfo().ticked.filter(b => b.date <= end).reduce((a, b) => a + b.amt, 0);
 
 function chartsView() {
   const s = S(), list = txIn(ym), by = spentBy(list), spent = sumOut(list);
@@ -1059,12 +1089,13 @@ function drawCharts() {
   let sets;
   if (potsMode === 'total') {
     const sum = list => ends.map(e => { const v = list.map(p => potBalanceAt(p, e)).filter(v => v !== null); return v.length ? v.reduce((a, b) => a + b, 0) : null; });
-    const sav = sum(tot.sav), goal = sum(tot.goals), ch = ends.map(challengeAt);
+    const sav = sum(tot.sav), goal = sum(tot.goals), ch = ends.map(challengeAt), bx = ends.map(boxesAt);
     sets = [
-      { name: 'Saved in total', color: '#12857f', values: ends.map((e, i) => sav[i] === null && goal[i] === null && !ch[i] ? null : (sav[i] || 0) + (goal[i] || 0) + ch[i]) },
+      { name: 'Saved in total', color: '#12857f', values: ends.map((e, i) => sav[i] === null && goal[i] === null && !ch[i] && !bx[i] ? null : (sav[i] || 0) + (goal[i] || 0) + ch[i] + bx[i]) },
       { name: 'Savings pots', color: '#0b4aa2', values: sav },
       { name: '2027 goals', color: '#0c7cbf', values: goal },
-      { name: '52-week challenge', color: '#e08a00', values: ch }
+      { name: '52-week challenge', color: '#e08a00', values: ch },
+      { name: '2027 challenge', color: '#b3244f', values: bx }
     ];
   } else {
     const list = potsMode === 'goal' ? tot.goals : tot.sav;
@@ -1100,6 +1131,12 @@ document.addEventListener('click', async e => {
   else if (a === 'txtype') { const f = b.closest('form'); draft = { ...(draft || {}), ...Object.fromEntries(new FormData(f)), type: id }; render(); }
   else if (a === 'editpot') { editing = editing === id ? null : id; render(); }
   else if (a === 'week') { const ch = get('challenge') || { done: {} }; const done = { ...ch.done }; if (done[id]) delete done[id]; else done[id] = true; put('challenge', 'challenge', { done }); render(); }
+  else if (a === 'box') {
+    const done = { ...(get(BOXES_ID) || { done: {} }).done }, amt = BOXES[id - 1];
+    if (done[id]) delete done[id]; else done[id] = today();
+    put('challenge', BOXES_ID, { done }); render();
+    const bx = boxInfo(); toast(!done[id] ? fmt0(amt) + ' box cleared' : bx.left ? fmt0(amt) + ' saved. ' + fmt0(bx.left) + ' to go.' : 'All 40 boxes done. ' + fmt0(bx.total) + ' saved!');
+  }
   else if (a === 'deltx' || a === 'delpay' || a === 'delpot' || a === 'delmove') {
     if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Tap again'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = a === 'delpot' ? 'Delete pot' : 'Delete'; } }, 3000); return; }
     if (a === 'delpay') for (const m of live('move').filter(m => m.payslip === id)) del(m.id);
