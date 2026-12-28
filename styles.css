@@ -17,6 +17,9 @@ th.r,td.r{padding-right:0;padding-left:8px}
 .weeks b{display:block;font-family:var(--show);font-size:17px}
 .panel .weeks button.due{background:var(--amber)}
 .panel .weeks button.done{background:linear-gradient(0deg,#7a5a00,#a47c00);color:#fff}
+.weeks.boxes{grid-template-columns:repeat(5,minmax(0,1fr))}
+.panel .boxes button{font-size:13px}
+.panel .boxes button.done{background:linear-gradient(0deg,#8a1538,#b3244f)}
 .months{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .subrow{display:grid;grid-template-columns:auto minmax(0,1fr) auto}
 .acct{display:inline-flex;align-items:center;gap:8px;font-weight:600;min-width:0}
